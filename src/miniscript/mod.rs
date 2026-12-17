@@ -636,6 +636,23 @@ where
     Ok(ms)
 }
 
+/// Records the number of derivation paths of a multipath key in `expected`.
+///
+/// Keys without multipath derivation are ignored. Returns `false` if the key's
+/// multipath length differs from one seen earlier (BIP 389 requires all
+/// multipath keys in a descriptor to have the same length).
+pub(crate) fn check_multipath_len<Pk: MiniscriptKey>(expected: &mut usize, pk: &Pk) -> bool {
+    let n = pk.num_der_paths();
+    if n <= 1 || *expected == n {
+        true
+    } else if *expected == 0 {
+        *expected = n;
+        true
+    } else {
+        false
+    }
+}
+
 impl<Pk: FromStrKey, Ctx: ScriptContext> Miniscript<Pk, Ctx> {
     /// Attempt to parse an insane(scripts don't clear sanity checks)
     /// from string into a Miniscript representation.
@@ -657,6 +674,10 @@ impl<Pk: FromStrKey, Ctx: ScriptContext> Miniscript<Pk, Ctx> {
         // This checks for invalid ASCII chars
         let top = expression::Tree::from_str(s)?;
         let ms: Miniscript<Pk, Ctx> = expression::FromTree::from_tree(&top)?;
+        let mut expected_paths = 0;
+        if !ms.for_each_key(|pk| check_multipath_len(&mut expected_paths, pk)) {
+            return Err(Error::MultipathDescLenMismatch);
+        }
         ms.ext_check(ext)?;
 
         if ms.ty.corr.base != types::Base::B {
