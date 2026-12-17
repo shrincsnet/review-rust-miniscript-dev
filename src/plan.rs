@@ -563,6 +563,15 @@ impl Assets {
     }
 
     pub(crate) fn has_taproot_internal_key(&self, pk: &DefiniteDescriptorKey) -> Option<usize> {
+        // Nobody can sign for the provably unspendable (NUMS) internal key, so never plan a
+        // key-path spend with it, even if it was listed among the signable keys.
+        let nums = <XOnlyPublicKey as core::str::FromStr>::from_str(
+            "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+        )
+        .expect("valid x-only key");
+        if pk.to_x_only_pubkey() == nums {
+            return None;
+        }
         self.keys.iter().find_map(|(keysource, can_sign)| {
             if !can_sign.taproot.key_spend
                 || pk.master_fingerprint() != keysource.0
