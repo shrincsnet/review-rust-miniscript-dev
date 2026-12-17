@@ -2,6 +2,7 @@ use bitcoin::psbt::{GetKey, GetKeyError, KeyRequest};
 use bitcoin::secp256k1::{Secp256k1, Signing};
 use bitcoin::PrivateKey;
 
+use crate::descriptor::key::Wildcard;
 use crate::descriptor::{DescriptorSecretKey, KeyMap};
 use crate::BTreeMap;
 
@@ -53,6 +54,11 @@ impl GetKey for DescriptorSecretKey {
                 pubkey_map.get_key(key_request, secp)
             }
             (DescriptorSecretKey::XPrv(descriptor_xkey), KeyRequest::Pubkey(public_key)) => {
+                // A wildcard key stands for a range of children; the key at the
+                // unwildcarded path is not one of them.
+                if descriptor_xkey.wildcard != Wildcard::None {
+                    return Ok(None);
+                }
                 let xpriv = descriptor_xkey
                     .xkey
                     .derive_priv(secp, &descriptor_xkey.derivation_path)
@@ -87,6 +93,20 @@ impl GetKey for DescriptorSecretKey {
                         .derive_priv(secp, &derivation_path)?
                         .to_priv(),
                 ))
+            }
+            (DescriptorSecretKey::XPrv(descriptor_xkey), KeyRequest::XOnlyPubkey(xonly))
+                if descriptor_xkey.wildcard == Wildcard::None =>
+            {
+                let xpriv = descriptor_xkey
+                    .xkey
+                    .derive_priv(secp, &descriptor_xkey.derivation_path)
+                    .map_err(GetKeyError::Bip32)?;
+                let (derived_xonly, _) = xpriv.private_key.x_only_public_key(secp);
+                if derived_xonly == xonly {
+                    Ok(Some(xpriv.to_priv()))
+                } else {
+                    Ok(None)
+                }
             }
             (DescriptorSecretKey::XPrv(_), KeyRequest::XOnlyPubkey(_)) => {
                 Err(GetKeyError::NotSupported)
@@ -285,7 +305,7 @@ mod tests {
         let request = KeyRequest::XOnlyPubkey(xonly_pk);
 
         let result = descriptor_sk.get_key(request.clone(), &secp);
-        assert!(matches!(result, Err(GetKeyError::NotSupported)));
+        assert!(matches!(result, Ok(None)));
 
         // Also test with KeyMap
         let descriptor_s = "wpkh(xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi)";
@@ -320,7 +340,7 @@ mod tests {
         let request_x = KeyRequest::XOnlyPubkey(xonly_pk);
 
         let result = descriptor_sk.get_key(request_x.clone(), &secp);
-        assert!(matches!(result, Err(GetKeyError::NotSupported)));
+        assert!(matches!(result, Ok(None)));
 
         // Also test with KeyMap; as in the previous test, the error turns to None.
         let descriptor_s = "wpkh([d34db33f/84h/1h/0h]tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
@@ -331,6 +351,78 @@ mod tests {
         assert!(result.is_none(), "Should return None when fingerprint doesn't match");
         let result = keymap_wrapper.get_key(request_x, &secp).unwrap();
         assert!(result.is_none(), "Should return None even on error");
+    }
+
+    #[test]
+    fn get_key_wildcard_xprv_does_not_leak_parent() {
+        let secp = Secp256k1::new();
+        let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+        let sk = DescriptorSecretKey::from_str(&format!("{}/0/*", xprv)).unwrap();
+        let parent = Xpriv::from_str(xprv)
+            .unwrap()
+            .derive_priv(&secp, &DerivationPath::from_str("0").unwrap())
+            .unwrap();
+        let request = KeyRequest::Pubkey(parent.to_priv().public_key(&secp));
+        assert!(sk.get_key(request, &secp).unwrap().is_none());
+    }
+
+    #[test]
+    fn get_key_xonly_definite_xprv() {
+        let secp = Secp256k1::new();
+        let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+        let sk = DescriptorSecretKey::from_str(&format!("{}/0", xprv)).unwrap();
+        let child = Xpriv::from_str(xprv)
+            .unwrap()
+            .derive_priv(&secp, &DerivationPath::from_str("0").unwrap())
+            .unwrap();
+        let xonly = child.private_key.x_only_public_key(&secp).0;
+        let got = sk
+            .get_key(KeyRequest::XOnlyPubkey(xonly), &secp)
+            .unwrap()
+            .expect("key should be found");
+        assert_eq!(got, child.to_priv());
+    }
+
+    #[test]
+    fn get_key_bip32_wildcard_parity_and_empty_path() {
+        let secp = Secp256k1::new();
+        let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+        let fp = Xpriv::from_str(xprv).unwrap().fingerprint(&secp);
+
+        let unhardened = DescriptorSecretKey::from_str(&format!("{}/0/*", xprv)).unwrap();
+        let ok = KeyRequest::Bip32((fp, DerivationPath::from_str("0/5").unwrap()));
+        assert!(unhardened.get_key(ok, &secp).unwrap().is_some());
+        let hardened_step = KeyRequest::Bip32((fp, DerivationPath::from_str("0/5h").unwrap()));
+        assert!(unhardened.get_key(hardened_step, &secp).unwrap().is_none());
+
+        let wild = DescriptorSecretKey::from_str(&format!("{}/*", xprv)).unwrap();
+        let empty = KeyRequest::Bip32((fp, DerivationPath::from_str("m").unwrap()));
+        assert!(wild.get_key(empty, &secp).unwrap().is_none());
+    }
+
+    #[test]
+    fn to_public_rejects_hardened_wildcard() {
+        let secp = Secp256k1::new();
+        let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+        let sk = DescriptorSecretKey::from_str(&format!("{}/0h/*h", xprv)).unwrap();
+        assert!(sk.to_public(&secp).is_err());
+        let sk = DescriptorSecretKey::from_str(&format!("{}/0h/*", xprv)).unwrap();
+        assert!(sk.to_public(&secp).is_ok());
+    }
+
+    #[test]
+    fn master_fingerprint_xonly_uses_compressed_key() {
+        use bitcoin::hashes::{hash160, Hash};
+
+        let secp = Secp256k1::new();
+        let sk =
+            PrivateKey::from_str("cMk8gWmj1KpjdYnAWwsEDekodMYhbyYBhG8gMtCCxucJ98JzcNij").unwrap();
+        let xonly = sk.public_key(&secp).inner.x_only_public_key().0;
+        let even = xonly.public_key(bitcoin::secp256k1::Parity::Even).serialize();
+        let h = hash160::Hash::hash(&even);
+        let want = Fingerprint::from([h[0], h[1], h[2], h[3]]);
+        let key = crate::descriptor::DescriptorPublicKey::from(xonly);
+        assert_eq!(key.master_fingerprint(), want);
     }
 
     #[test]
