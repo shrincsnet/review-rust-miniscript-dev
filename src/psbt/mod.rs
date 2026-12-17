@@ -610,6 +610,7 @@ impl PsbtExt for Psbt {
         &mut self,
         secp: &secp256k1::Secp256k1<C>,
     ) -> Result<(), Vec<Error>> {
+        sanity_check(self).map_err(|e| vec![e])?;
         // Actually construct the witnesses
         let mut errors = vec![];
         for index in 0..self.inputs.len() {
@@ -641,6 +642,7 @@ impl PsbtExt for Psbt {
         &mut self,
         secp: &secp256k1::Secp256k1<C>,
     ) -> Result<(), Vec<Error>> {
+        sanity_check(self).map_err(|e| vec![e])?;
         let mut errors = vec![];
         for index in 0..self.inputs.len() {
             match finalizer::finalize_input(self, index, secp, /*allow_mall*/ true) {
@@ -672,6 +674,7 @@ impl PsbtExt for Psbt {
         secp: &secp256k1::Secp256k1<C>,
         index: usize,
     ) -> Result<(), Error> {
+        sanity_check(self)?;
         if index >= self.inputs.len() {
             return Err(Error::InputIdxOutofBounds { psbt_inp: self.inputs.len(), index });
         }
@@ -694,6 +697,7 @@ impl PsbtExt for Psbt {
         secp: &secp256k1::Secp256k1<C>,
         index: usize,
     ) -> Result<(), Error> {
+        sanity_check(self)?;
         if index >= self.inputs.len() {
             return Err(Error::InputIdxOutofBounds { psbt_inp: self.inputs.len(), index });
         }
