@@ -1,0 +1,170 @@
+finding_id	severity	finding_type	bucket	proposal_slug	reason
+FND-000250	medium	discrepancy	decision_issue	leaf-0xc2-bip340-signature-encoding	Fixing this means choosing which spec text is normative, and the choice changes wire format and test vectors. The decision comes first, then the wallet changes.
+FND-000271	medium	discrepancy	decision_issue	p2mr-output-and-leaf-policy	All three findings depend on the same open question: how strictly the tooling should enforce the 'every output has a PQC leaf and is not trivially sweepable' expectation. The answer determines whether to add errors, warnings, RPC checks or finalizer preferences, and it affects wallet compatibility.
+FND-000539	medium	impl-bug	draft_pr	validate-p521-keys-in-mr-descriptor	The change is local to key parsing and has an unambiguous correct behavior with easy test vectors.
+FND-001018	low	impl-bug	draft_pr	reject-empty-proprietary-sigs	The change is concrete and testable, and the same fix applies across the Mux and Mr satisfaction paths.
+FND-001019	low	impl-bug	draft_pr	fix-tr-weight-estimates	All four findings concern the same weight-estimation functions in tr.rs, so one PR is easier to review.
+FND-001305	low	impl-bug	decision_issue	mux-p2mr-finalizer-verification-depth	The fix hints include optional extensions that change what the finalizer promises, and this affects how the finalizer relates to the mux and P2MR specs.
+FND-001341	low	impl-bug	decision_issue	p2mr-output-and-leaf-policy	All three findings depend on the same open question: how strictly the tooling should enforce the 'every output has a PQC leaf and is not trivially sweepable' expectation. The answer determines whether to add errors, warnings, RPC checks or finalizer preferences, and it affects wallet compatibility.
+FND-001343	low	impl-bug	draft_pr	tighten-psbt-finalizer-checks	All three findings are in the PSBT finalizer and have a clear, testable fix. Bundling them avoids three overlapping PRs on the same functions.
+FND-001371	informational	discrepancy	draft_pr	ci-run-bitcoind-tests-fix-test4-comment	The CI change and the test comment fix both concern the integration test suite. They are small, unambiguous, and reviewable together.
+FND-001848	low	discrepancy	decision_issue	hybrid-key-validation-vs-consensus	The finding gives no concrete fix, and the choice is a trade-off between strictness and consensus parity.
+FND-001996	medium	impl-bug	draft_pr	cap-mr-leaf-weight	This is a self-contained validation fix with concrete numeric boundaries that are easy to test.
+FND-002005	low	impl-bug	decision_issue	spend-path-selection-policy	Each fix involves a policy choice (spend precedence, stateful-counter handling, lift semantics, format detection), so they are grouped as one design discussion.
+FND-002198	informational	docs	draft_pr	descriptor-doc-fixes	These are all doc-only changes in the descriptor module that are straightforward to review together.
+FND-002266	informational	docs	draft_pr	descriptor-doc-fixes	These are all doc-only changes in the descriptor module that are straightforward to review together.
+FND-002323	informational	docs	draft_pr	fix-psbt-and-weight-doc-comments	Both findings are doc-only edits in src/psbt/mod.rs with no behavior change, so they fit one small PR.
+FND-002500	informational	docs	draft_pr	mr-psbt-error-and-readme-docs	Both are low-risk wording fixes that can ship together, separate from the main descriptor docs PR since they touch different files.
+FND-002574	low	impl-bug	draft_pr	psbt-key-size-boundaries	Both findings concern PSBT serialization size limits with unambiguous, testable boundaries, in the same subsystem.
+FND-002675	low	impl-bug	decision_issue	p2mr-and-mux-sighash-semantics	Neither finding has a single obvious fix: the options include a new sighash message type or an error, and duplicate-leaf handling can be rejection or dedupe. Both are about P2MR PSBT semantics.
+FND-002794	low	impl-bug	draft_pr	validate-multi-mux-keys	All three findings are missing construction-time validation in the same MuxLeaf and Tr::new code, so one PR covers them.
+FND-003030	low	impl-bug	draft_pr	fix-mux-leaf-signing	All three findings sit in the same signer and leaf-selection code for 0xc2 leaves and can be verified with unit tests. The finalizer-side signature verification from FND-009379 is split out as a policy decision.
+FND-003256	informational	docs	draft_pr	fix-tr-weight-estimates	All four findings concern the same weight-estimation functions in tr.rs, so one PR is easier to review.
+FND-003947	medium	sec	decision_issue	wallet-sighash-and-fee-defaults	Both findings are default-policy choices in the wallet layer: security versus flexibility for sighash, and cost versus overpayment for fees. They break API compatibility, so maintainers should decide before code is written. The fee-bump finding also lists only node-side files and needs mapping to the wallet code.
+FND-004238	low	sec	decision_issue	spend-path-selection-policy	Each fix involves a policy choice (spend precedence, stateful-counter handling, lift semantics, format detection), so they are grouped as one design discussion.
+FND-004240	low	impl-bug	draft_pr	fix-mr-from-tree-parsing	The parser bug and the arity-check test gap involve the same function, MrTree::from_tree, and should be reviewed together.
+FND-004290	low	impl-bug	draft_pr	validate-multi-mux-keys	All three findings are missing construction-time validation in the same MuxLeaf and Tr::new code, so one PR covers them.
+FND-004294	low	impl-bug	draft_pr	validate-multi-mux-keys	All three findings are missing construction-time validation in the same MuxLeaf and Tr::new code, so one PR covers them.
+FND-004370	informational	vector-gap	draft_pr	mr-commitment-and-parser-negative-tests	These are all test-only additions around the same validation functions. Combining them avoids a series of tiny PRs. The depth boundary test should be revisited if the depth policy changes.
+FND-004769	informational	vector-gap	draft_pr	finalizer-0xc2-commitment-and-tests	This is one commitment-verification code fix plus the test coverage that locks in the surrounding finalizer behaviour, all in the same functions.
+FND-004834	informational	vector-gap	draft_pr	mr-commitment-and-parser-negative-tests	These are all test-only additions around the same validation functions. Combining them avoids a series of tiny PRs. The depth boundary test should be revisited if the depth policy changes.
+FND-004844	informational	vector-gap	draft_pr	mux-leaf-parser-test-vectors	Both findings are test-only gaps in the same leaf parser, so one PR covers them.
+FND-004872	low	impl-bug	decision_issue	wallet-weight-estimate-fallback-policy	The findings propose multiple valid fix locations and trade-offs: estimator versus wallet, floor versus error, min versus max versus a signer-aware predicate.
+FND-004935	low	impl-bug	draft_pr	descriptor-parse-sanity-and-mr-weight	Both fixes are in descriptor/mod.rs and are small and well specified. The mr() weight fix has a one-line change with a doc fallback.
+FND-004957	low	impl-bug	draft_pr	fix-best-tap-spend-allow-mall	This is a one-line fix with an unambiguous expected behaviour.
+FND-005089	informational	vector-gap	draft_pr	mr-weight-estimate-tests	Both findings target the weight estimate with the same technique, so one PR covers them.
+FND-005481	informational	vector-gap	draft_pr	mr-commitment-and-parser-negative-tests	These are all test-only additions around the same validation functions. Combining them avoids a series of tiny PRs. The depth boundary test should be revisited if the depth policy changes.
+FND-005540	informational	vector-gap	draft_pr	finalizer-0xc2-commitment-and-tests	This is one commitment-verification code fix plus the test coverage that locks in the surrounding finalizer behaviour, all in the same functions.
+FND-005974	low	impl-bug	draft_pr	fix-mux-leaf-signing	All three findings sit in the same signer and leaf-selection code for 0xc2 leaves and can be verified with unit tests. The finalizer-side signature verification from FND-009379 is split out as a policy decision.
+FND-005975	low	impl-bug	draft_pr	fix-witness-size-item-prefixes	The fix is a clear one-function change with a clear test.
+FND-005976	informational	vector-gap	draft_pr	mr-commitment-and-parser-negative-tests	These are all test-only additions around the same validation functions. Combining them avoids a series of tiny PRs. The depth boundary test should be revisited if the depth policy changes.
+FND-006021	informational	docs	draft_pr	fix-readme-method-and-branch-names	Both are README naming mistakes that a reader can verify against the code and Cargo.toml, so they belong in one docs PR.
+FND-006558	low	impl-bug	draft_pr	reject-mux-leaves-in-core-export	The fix and the test are specific and unambiguous, and the finding gives the exact helper to use.
+FND-007465	low	impl-bug	draft_pr	bound-mrtree-combine-depth	The change mirrors an existing pattern in the same codebase and is test-verifiable.
+FND-007687	low	impl-bug	draft_pr	accept-consensus-valid-p2mr-leaves	Both findings make the library stricter than consensus, and the fixes are specific and testable.
+FND-009140	low	impl-bug	decision_issue	p2mr-and-mux-sighash-semantics	Neither finding has a single obvious fix: the options include a new sighash message type or an error, and duplicate-leaf handling can be rejection or dedupe. Both are about P2MR PSBT semantics.
+FND-009379	medium	impl-bug	draft_pr	fix-mux-leaf-signing	All three findings sit in the same signer and leaf-selection code for 0xc2 leaves and can be verified with unit tests. The finalizer-side signature verification from FND-009379 is split out as a policy decision.
+FND-010387	informational	vector-gap	draft_pr	mux-leaf-parser-test-vectors	Both findings are test-only gaps in the same leaf parser, so one PR covers them.
+FND-011920	low	impl-bug	decision_issue	stateful-counter-reservation-policy	Both findings concern counter-burning policy for irreversible stateful signing. The fixes involve trade-offs (partial signing, multi-party flows, error versus skip behavior) that need a maintainer choice first.
+FND-012016	low	impl-bug	draft_pr	per-key-shrincs-size-estimate	These three findings describe the same scalar-size defect in the same functions. One PR with a single API change is cleaner than three.
+FND-012083	low	impl-bug	draft_pr	finalizer-0xc2-commitment-and-tests	This is one commitment-verification code fix plus the test coverage that locks in the surrounding finalizer behaviour, all in the same functions.
+FND-012988	low	impl-bug	draft_pr	finalize-inp-mall-allow-malleable	The function name and docs state the intended behavior, so this is a one-argument fix and needs no design decision.
+FND-013818	medium	discrepancy	draft_pr	lazy-parse-unused-multi-keys	The fix is localized to one subsystem, has a clear expected behavior (consensus parity), and can be covered by unit tests.
+FND-013867	low	impl-bug	decision_issue	weight-limits-for-mux-mr-descriptors	The right limit and the layer that enforces it are policy choices, and the downstream wallet repo is involved.
+FND-015026	informational	vector-gap	draft_pr	mr-display-checksum-and-satisfy-tests	Both are small test-only gaps in mr.rs and its callers, with exact fixes given in the findings.
+FND-016536	informational	docs	draft_pr	descriptor-doc-fixes	These are all doc-only changes in the descriptor module that are straightforward to review together.
+FND-016747	informational	docs	draft_pr	descriptor-doc-fixes	These are all doc-only changes in the descriptor module that are straightforward to review together.
+FND-017437	informational	vector-gap	draft_pr	mr-weight-estimate-tests	Both findings target the weight estimate with the same technique, so one PR covers them.
+FND-017673	low	impl-bug	draft_pr	plan-psbt-key-origins	Both bugs are in the same function and the same key-origin population logic, and each is independently verifiable with a unit test.
+FND-017703	informational	vector-gap	draft_pr	mr-display-checksum-and-satisfy-tests	Both are small test-only gaps in mr.rs and its callers, with exact fixes given in the findings.
+FND-018005	low	impl-bug	draft_pr	descriptor-key-origin-and-multipath-parsing	All three findings concern parsing and display in the same key.rs code and share the same set of tests.
+FND-018225	low	impl-bug	draft_pr	definite-key-derivation-no-panic	These findings touch the same functions. The panics and the wrong docs can be fixed together in one small change.
+FND-018226	low	impl-bug	draft_pr	descriptor-key-origin-and-multipath-parsing	All three findings concern parsing and display in the same key.rs code and share the same set of tests.
+FND-018339	informational	vector-gap	draft_pr	p2mr-mixed-fee-settings-test	This is a test-only addition with a clear plan.
+FND-018384	low	impl-bug	draft_pr	psbt-sighash-msg-validation	Both are validation fixes in psbt/mod.rs with an unambiguous expected behaviour.
+FND-018387	low	impl-bug	draft_pr	finalizer-prevouts-hardening	These findings all concern how the finalizer fetches prevouts and validates its input shape, and they can share one PR with one set of tests.
+FND-018389	informational	impl-bug	draft_pr	finalizer-raw-pkh-map	Both findings concern the same raw-pkh map code in the finalizer.
+FND-018635	informational	vector-gap	draft_pr	test-compact-fee-estimate-per-input	This is a specific test addition in one file that can be verified with a unit test.
+FND-018737	informational	docs	draft_pr	definite-key-derivation-no-panic	These findings touch the same functions. The panics and the wrong docs can be fixed together in one small change.
+FND-018901	low	impl-bug	draft_pr	fix-miniscript-script-roundtrips	All three are small, independent roundtrip fixes in the miniscript parse/format layer.
+FND-018903	low	impl-bug	draft_pr	fix-miniscript-script-roundtrips	All three are small, independent roundtrip fixes in the miniscript parse/format layer.
+FND-018930	low	impl-bug	draft_pr	satisfier-rawpkh-lookup-fixes	Both findings are RawPkH lookup bugs in the same part of satisfy.rs, with clear fixes.
+FND-018962	low	impl-bug	draft_pr	fix-has-repeated-keys	Both findings are bugs in miniscript/mod.rs key handling with clear fixes. The duplicate-key bug is the only medium-severity finding in the batch.
+FND-019045	informational	docs	draft_pr	miniscript-doc-and-depth-test-fixes	Both are small, unambiguous cleanups in the same file.
+FND-019368	informational	docs	draft_pr	descriptor-doc-fixes	These are all doc-only changes in the descriptor module that are straightforward to review together.
+FND-019695	low	impl-bug	draft_pr	plan-guard-empty-derivation-path	This is a single-function panic fix with an obvious guard and a simple test.
+FND-019696	low	impl-bug	draft_pr	satisfy-thresh-and-multi-fixes	These are two independent local bugs in satisfy.rs, each with an unambiguous fix and tests.
+FND-019697	low	impl-bug	draft_pr	plan-satisfy-redeem-script	The edit is confined to Plan::satisfy and can be checked against exact scriptSig bytes.
+FND-019702	low	impl-bug	draft_pr	plan-weight-accuracy	All of these fixes are weight-estimation corrections that share the same tests, and splitting them would only make review noisier.
+FND-019703	low	impl-bug	draft_pr	xkey-matching-conversion-and-keymap-fixes	All four findings concern the same key types and their matching and conversion logic. Each has a concrete fix and unit tests.
+FND-020082	informational	sec	decision_issue	spend-path-selection-policy	Each fix involves a policy choice (spend precedence, stateful-counter handling, lift semantics, format detection), so they are grouped as one design discussion.
+FND-020255	medium	sec	draft_pr	tighten-psbt-finalizer-checks	All three findings are in the PSBT finalizer and have a clear, testable fix. Bundling them avoids three overlapping PRs on the same functions.
+FND-020256	low	impl-bug	decision_issue	satisfier-dissatisfaction-and-sig-size-policy	Each item changes the guarantees the satisfier gives (malleability, fee-estimation rule), so maintainers have to decide the policy first.
+FND-020259	low	impl-bug	draft_pr	descriptor-parse-sanity-and-mr-weight	Both fixes are in descriptor/mod.rs and are small and well specified. The mr() weight fix has a one-line change with a doc fallback.
+FND-020264	informational	docs	draft_pr	fix-readme-method-and-branch-names	Both are README naming mistakes that a reader can verify against the code and Cargo.toml, so they belong in one docs PR.
+FND-020816	medium	sec	draft_pr	psbt-sighash-msg-validation	Both are validation fixes in psbt/mod.rs with an unambiguous expected behaviour.
+FND-020881	low	impl-bug	draft_pr	fix-tr-weight-estimates	All four findings concern the same weight-estimation functions in tr.rs, so one PR is easier to review.
+FND-020902	informational	vector-gap	draft_pr	fix-mr-from-tree-parsing	The parser bug and the arity-check test gap involve the same function, MrTree::from_tree, and should be reviewed together.
+FND-020995	low	impl-bug	draft_pr	plan-psbt-key-origins	Both bugs are in the same function and the same key-origin population logic, and each is independently verifiable with a unit test.
+FND-021063	low	sec	draft_pr	interpreter-schnorr-leafversion-checks	Both are small interpreter checks that match consensus and are independently testable. They sit in the same interpreter module and affect extract acceptance.
+FND-021081	low	impl-bug	draft_pr	fix-threshold-op-limit-tracker	The fix hint is specific, the change is confined to a few loops, and boundary tests can verify it.
+FND-021083	low	impl-bug	draft_pr	interpreter-timelock-consensus-parity	These are two timelock-semantics fixes with clear consensus references, grouped because they share tests.
+FND-021110	low	impl-bug	draft_pr	fix-miniscript-script-roundtrips	All three are small, independent roundtrip fixes in the miniscript parse/format layer.
+FND-021167	informational	docs	draft_pr	fix-psbt-and-weight-doc-comments	Both findings are doc-only edits in src/psbt/mod.rs with no behavior change, so they fit one small PR.
+FND-021267	low	impl-bug	draft_pr	pkh-and-p2sh-key-consensus-checks	Both findings are gaps in context-level consensus validation with clear fixes, so one PR covers them.
+FND-021269	low	discrepancy	draft_pr	interpreter-timelock-consensus-parity	These are two timelock-semantics fixes with clear consensus references, grouped because they share tests.
+FND-021318	low	impl-bug	draft_pr	pkh-and-p2sh-key-consensus-checks	Both findings are gaps in context-level consensus validation with clear fixes, so one PR covers them.
+FND-021431	low	impl-bug	draft_pr	finalizer-prevouts-hardening	These findings all concern how the finalizer fetches prevouts and validates its input shape, and they can share one PR with one set of tests.
+FND-021447	low	impl-bug	decision_issue	finalized-input-contents-policy	Both findings turn on how finalize_input shapes its output, and both are policy choices that affect the PSBT format and how extract behaves. The BIP text does not settle either.
+FND-021522	low	impl-bug	draft_pr	postorder-iter-loop	This is a mechanical, unambiguous fix in one function.
+FND-021534	low	impl-bug	decision_issue	tr-tree-api-decisions	Each option changes public API (private fields or a checked constructor, a wider iterator depth type, and brace support in the public tree parser). That needs a maintainer decision before code is written.
+FND-021686	informational	impl-bug	draft_pr	descriptor-key-origin-and-multipath-parsing	All three findings concern parsing and display in the same key.rs code and share the same set of tests.
+FND-021698	low	sec	decision_issue	decide-plan-assets-and-satisfy-semantics	Fixing either changes Assets data structures or Plan::satisfy error behavior, and callers may rely on the current planning-only contract, so a design choice should come first.
+FND-021700	low	sec	decision_issue	finalizer-signature-verification-policy	Adding signature or sighash verification changes the finalizer's contract and cost model, and may diverge from upstream behavior. That needs a maintainer decision before code is written. The signer-side fix for FND-009379 is handled in the mux signing PR.
+FND-021759	informational	impl-bug	decision_issue	satisfier-dissatisfaction-and-sig-size-policy	Each item changes the guarantees the satisfier gives (malleability, fee-estimation rule), so maintainers have to decide the policy first.
+FND-021760	low	impl-bug	decision_issue	decide-descriptor-new-pk-api	Both options change the public API surface, so maintainers must pick one before anyone writes a patch.
+FND-021789	low	impl-bug	draft_pr	psbt-satisfier-x-only-pkh-lookup	This is a single missing trait method with a clear implementation and an easy test.
+FND-022012	low	impl-bug	draft_pr	finalize-input-preserve-unknown-fields	BIP 174 requires retaining unknown fields, so the fix is unambiguous. Whether to retain proprietary fields is a separate policy question, handled in another issue.
+FND-022053	low	impl-bug	draft_pr	interpreter-reject-stack-markers-as-script	This is one focused interpreter fix with a specific unit-testable behavior.
+FND-022066	low	sec	decision_issue	decide-plan-assets-and-satisfy-semantics	Fixing either changes Assets data structures or Plan::satisfy error behavior, and callers may rely on the current planning-only contract, so a design choice should come first.
+FND-022067	low	impl-bug	decision_issue	tr-tree-api-decisions	Each option changes public API (private fields or a checked constructor, a wider iterator depth type, and brace support in the public tree parser). That needs a maintainer decision before code is written.
+FND-022068	low	discrepancy	draft_pr	xkey-matching-conversion-and-keymap-fixes	All four findings concern the same key types and their matching and conversion logic. Each has a concrete fix and unit tests.
+FND-022145	low	impl-bug	draft_pr	definite-key-derivation-no-panic	These findings touch the same functions. The panics and the wrong docs can be fixed together in one small change.
+FND-022146	low	impl-bug	draft_pr	satisfy-thresh-and-multi-fixes	These are two independent local bugs in satisfy.rs, each with an unambiguous fix and tests.
+FND-022270	low	impl-bug	draft_pr	xkey-matching-conversion-and-keymap-fixes	All four findings concern the same key types and their matching and conversion logic. Each has a concrete fix and unit tests.
+FND-023083	low	impl-bug	draft_pr	exclude-unspendable-internal-key-from-assets	The fix is a narrow filter in one function with a test that shows the failure.
+FND-023104	informational	docs	draft_pr	mr-psbt-error-and-readme-docs	Both are low-risk wording fixes that can ship together, separate from the main descriptor docs PR since they touch different files.
+FND-024427	low	impl-bug	decision_issue	tr-tree-api-decisions	Each option changes public API (private fields or a checked constructor, a wider iterator depth type, and brace support in the public tree parser). That needs a maintainer decision before code is written.
+FND-024430	low	impl-bug	decision_issue	ord-eq-consistency-contracts	Several resolutions are possible (change Ord, change Eq, use a wrapper key, reject or normalize reserved bits). They affect public trait behavior and candidate-selection determinism, so a design decision should come before any code.
+FND-025480	low	impl-bug	decision_issue	mr-duplicate-key-policy	The proposed fix has several possible enforcement points across crates, and whether sharing a key across variants is allowed is a policy question.
+FND-025929	informational	docs	draft_pr	ci-run-bitcoind-tests-fix-test4-comment	The CI change and the test comment fix both concern the integration test suite. They are small, unambiguous, and reviewable together.
+FND-025934	low	impl-bug	draft_pr	satisfier-rawpkh-lookup-fixes	Both findings are RawPkH lookup bugs in the same part of satisfy.rs, with clear fixes.
+FND-025935	low	impl-bug	draft_pr	finalizer-prevouts-hardening	These findings all concern how the finalizer fetches prevouts and validates its input shape, and they can share one PR with one set of tests.
+FND-026136	low	impl-bug	decision_issue	bip379-conformance-behavior-changes	Both mean aligning with BIP 379 and bitcoin-dev, but with breaking API or type-system changes (context-dependent type rules, fallible constructor or removed constant), so maintainers must decide on scope and semver first.
+FND-026169	medium	discrepancy	draft_pr	interpreter-schnorr-leafversion-checks	Both are small interpreter checks that match consensus and are independently testable. They sit in the same interpreter module and affect extract acceptance.
+FND-026247	low	impl-bug	draft_pr	fix-policy-compile-panics	Both findings are unconditional panics in policy compilation with specific, testable fixes.
+FND-026384	low	impl-bug	draft_pr	p2sh-scriptsig-size-limit	This is a specific fix across two related files with clear boundary tests.
+FND-026385	low	impl-bug	draft_pr	fix-policy-compile-panics	Both findings are unconditional panics in policy compilation with specific, testable fixes.
+FND-026386	low	impl-bug	draft_pr	fix-or-combinator-max-size-tuples	Both findings describe the same or_i lexicographic-max defect, so they are merged into one PR.
+FND-026552	low	impl-bug	draft_pr	bip389-multipath-validation	This is a single validation gap with a clear spec (BIP 389), fixed by calling one check on each parse path.
+FND-026559	low	impl-bug	decision_issue	tap-validation-policy-semantics	Both findings turn on the consensus/policy split and on what ExtParams may relax. Tightening Tap validation and loosening size caps both change what existing callers accept, so maintainers need to decide first.
+FND-026954	low	impl-bug	draft_pr	xkey-matching-conversion-and-keymap-fixes	All four findings concern the same key types and their matching and conversion logic. Each has a concrete fix and unit tests.
+FND-026959	low	impl-bug	draft_pr	plan-weight-accuracy	All of these fixes are weight-estimation corrections that share the same tests, and splitting them would only make review noisier.
+FND-027336	low	impl-bug	decision_issue	bip379-conformance-behavior-changes	Both mean aligning with BIP 379 and bitcoin-dev, but with breaking API or type-system changes (context-dependent type rules, fallible constructor or removed constant), so maintainers must decide on scope and semver first.
+FND-029197	low	impl-bug	decision_issue	wallet-weight-estimate-fallback-policy	The findings propose multiple valid fix locations and trade-offs: estimator versus wallet, floor versus error, min versus max versus a signer-aware predicate.
+FND-030501	low	impl-bug	decision_issue	ord-eq-consistency-contracts	Several resolutions are possible (change Ord, change Eq, use a wrapper key, reject or normalize reserved bits). They affect public trait behavior and candidate-selection determinism, so a design decision should come before any code.
+FND-030542	low	impl-bug	draft_pr	tap-stack-height-accounting	Both findings concern the same stack-limit calculation and need the same tests, so one PR is cleaner.
+FND-030551	low	impl-bug	draft_pr	tap-stack-height-accounting	Both findings concern the same stack-limit calculation and need the same tests, so one PR is cleaner.
+FND-030722	low	discrepancy	draft_pr	finalizer-raw-pkh-map	Both findings concern the same raw-pkh map code in the finalizer.
+FND-030751	medium	impl-bug	draft_pr	fix-has-repeated-keys	Both findings are bugs in miniscript/mod.rs key handling with clear fixes. The duplicate-key bug is the only medium-severity finding in the batch.
+FND-031103	informational	vector-gap	draft_pr	mr-commitment-and-parser-negative-tests	These are all test-only additions around the same validation functions. Combining them avoids a series of tiny PRs. The depth boundary test should be revisited if the depth policy changes.
+FND-031166	low	impl-bug	decision_issue	tap-validation-policy-semantics	Both findings turn on the consensus/policy split and on what ExtParams may relax. Tightening Tap validation and loosening size caps both change what existing callers accept, so maintainers need to decide first.
+FND-031335	low	discrepancy	decision_issue	interpreter-policy-vs-consensus-checks	The correct behavior depends on the project's intended interpreter scope (consensus versus policy), so this is a policy decision rather than a bug fix.
+FND-031342	informational	vector-gap	draft_pr	mr-leaf-negative-tests	Both findings are test-only gaps in the same file and subsystem, so they fit one PR.
+FND-031381	low	impl-bug	draft_pr	fix-thresh-compilation-fallthrough	The fix is specific, local to one function, and verifiable with unit tests.
+FND-031390	low	impl-bug	decision_issue	policy-unsatisfiable-normalization	The fixes alter compiler output and key-path selection, including whether a key-path-only Tr is emitted. That is policy-level behaviour, so it is a design decision rather than a mechanical patch.
+FND-031420	informational	vector-gap	draft_pr	mr-leaf-negative-tests	Both findings are test-only gaps in the same file and subsystem, so they fit one PR.
+FND-033422	low	impl-bug	decision_issue	mux-p2mr-finalizer-verification-depth	The fix hints include optional extensions that change what the finalizer promises, and this affects how the finalizer relates to the mux and P2MR specs.
+FND-039725	low	impl-bug	decision_issue	stateful-counter-reservation-policy	Both findings concern counter-burning policy for irreversible stateful signing. The fixes involve trade-offs (partial signing, multi-party flows, error versus skip behavior) that need a maintainer choice first.
+FND-043329	low	impl-bug	decision_issue	policy-unsatisfiable-normalization	The fixes alter compiler output and key-path selection, including whether a key-path-only Tr is emitted. That is policy-level behaviour, so it is a design decision rather than a mechanical patch.
+FND-044157	low	discrepancy	draft_pr	tighten-psbt-finalizer-checks	All three findings are in the PSBT finalizer and have a clear, testable fix. Bundling them avoids three overlapping PRs on the same functions.
+FND-044531	informational	docs	draft_pr	definite-key-derivation-no-panic	These findings touch the same functions. The panics and the wrong docs can be fixed together in one small change.
+FND-048367	low	discrepancy	decision_issue	decide-mr-shrincs-dialect-naming	This is a cross-library descriptor-format decision, so it needs agreement before anyone writes code.
+FND-057979	informational	impl-bug	draft_pr	miniscript-doc-and-depth-test-fixes	Both are small, unambiguous cleanups in the same file.
+FND-065276	medium	sec	decision_issue	p2mr-output-and-leaf-policy	All three findings depend on the same open question: how strictly the tooling should enforce the 'every output has a PQC leaf and is not trivially sweepable' expectation. The answer determines whether to add errors, warnings, RPC checks or finalizer preferences, and it affects wallet compatibility.
+FND-065307	medium	impl-bug	decision_issue	wallet-sighash-and-fee-defaults	Both findings are default-policy choices in the wallet layer: security versus flexibility for sighash, and cost versus overpayment for fees. They break API compatibility, so maintainers should decide before code is written. The fee-bump finding also lists only node-side files and needs mapping to the wallet code.
+FND-065361	medium	impl-bug	draft_pr	fix-tr-mux-weight-estimate	This is a concrete arithmetic bug that boundary tests can check. The finding's own fix text is generic, so the plan above states the specific edits.
+FND-065419	low	math	dossier_only		One is a low-value, inherent trade-off with no concrete fix. The other is a correction of a prior internal analysis. Neither warrants a PR or issue.
+FND-065446	medium	discrepancy	draft_pr	per-key-shrincs-size-estimate	These three findings describe the same scalar-size defect in the same functions. One PR with a single API change is cleaner than three.
+FND-065467	medium	impl-bug	draft_pr	multipath-parse-linear-time	This is a concrete implementation performance bug in the pinned code and has a reviewable fix and test.
+FND-065468	medium	vector-gap	draft_pr	per-key-shrincs-size-estimate	These three findings describe the same scalar-size defect in the same functions. One PR with a single API change is cleaner than three.
+FND-065498	medium	math	draft_pr	fix-or-combinator-max-size-tuples	Both findings describe the same or_i lexicographic-max defect, so they are merged into one PR.
+FND-065509	medium	sec	dossier_only		One is a low-value, inherent trade-off with no concrete fix. The other is a correction of a prior internal analysis. Neither warrants a PR or issue.
+FND-065526	medium	math	dossier_only		This corrects a number in the analysis, not the implementation, so a dossier note is enough.
+FND-065530	medium	discrepancy	draft_pr	psbt-key-size-boundaries	Both findings concern PSBT serialization size limits with unambiguous, testable boundaries, in the same subsystem.
+FND-065543	low	discrepancy	decision_issue	finalized-input-contents-policy	Both findings turn on how finalize_input shapes its output, and both are policy choices that affect the PSBT format and how extract behaves. The BIP text does not settle either.
+FND-065578	low	impl-bug	draft_pr	fix-tr-weight-estimates	All four findings concern the same weight-estimation functions in tr.rs, so one PR is easier to review.
+FND-068149	low	impl-bug	draft_pr	mux-parse-script-allow-pushdata	The finding gives a specific fix confined to one function, and it can be verified with unit tests.
+FND-068175	informational	docs	dossier_only		It corrects an internal record rather than proposing a code change, so it belongs in the dossier.
+FND-069032	low	discrepancy	draft_pr	skip-oversized-sigs-in-leaf-selection	The fix hint is specific and testable, and it touches one selection routine used in three places.
+FND-070165	low	impl-bug	draft_pr	accept-consensus-valid-p2mr-leaves	Both findings make the library stricter than consensus, and the fixes are specific and testable.
