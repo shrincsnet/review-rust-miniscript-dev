@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 use bitcoin::hashes::{hash160, sha256, Hash};
-use bitcoin::taproot::{ControlBlock, TAPROOT_ANNEX_PREFIX};
+use bitcoin::taproot::{ControlBlock, LeafVersion, TAPROOT_ANNEX_PREFIX};
 use bitcoin::Witness;
 
 use super::{stack, BitcoinKey, Error, Stack};
@@ -219,6 +219,11 @@ pub(super) fn from_txdata<'txin>(
                     let tap_script = wit_stack.pop().ok_or(Error::UnexpectedStackEnd)?;
                     let ctrl_blk =
                         ControlBlock::decode(ctrl_blk).map_err(Error::ControlBlockParse)?;
+                    // Signature verification assumes the 0xc0 tapscript leaf version,
+                    // so any other leaf version must not be interpreted as tapscript.
+                    if ctrl_blk.leaf_version != LeafVersion::TapScript {
+                        return Err(Error::ControlBlockVerificationError);
+                    }
                     let tap_script = script_from_stack_elem::<Tap>(&tap_script)?;
                     let ms = tap_script.to_no_checks_ms();
                     // Creating new contexts is cheap
@@ -671,6 +676,26 @@ mod tests {
         assert_eq!(inner, Inner::PublicKey(fixed.pk_comp.into(), PubkeyType::ShWpkh));
         assert_eq!(stack, Stack::from(vec![comp.sh_wpkh_stack.second_to_last().unwrap().into()]));
         assert_eq!(script_code, Some(comp.pkh_spk.clone()));
+    }
+
+    #[test]
+    fn taproot_rejects_non_tapscript_leaf_version() {
+        let key_bytes = Vec::from_hex(
+            "5edd5cc23c51e87a497ca815d5dce0f8ab52554f849ed8995de64c5f34ce7143",
+        )
+        .unwrap();
+        let mut spk_bytes = vec![0x51, 0x20];
+        spk_bytes.extend_from_slice(&key_bytes);
+        let spk = bitcoin::ScriptBuf::from(spk_bytes);
+        assert!(spk.is_p2tr());
+
+        // Control block with leaf version 0xc2 followed by an internal key.
+        let mut ctrl = vec![0xc2];
+        ctrl.extend_from_slice(&key_bytes);
+        let wit = Witness::from_slice(&[vec![0x51u8], ctrl]);
+
+        let err = from_txdata(&spk, &bitcoin::ScriptBuf::new(), &wit).unwrap_err();
+        assert!(matches!(err, Error::ControlBlockVerificationError));
     }
 
     fn ms_inner_script(ms: &str) -> (Miniscript<BitcoinKey, NoChecks>, bitcoin::ScriptBuf) {
