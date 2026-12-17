@@ -65,7 +65,9 @@ fn construct_tap_witness(
         <PsbtInputSatisfier as Satisfier<XOnlyPublicKey>>::lookup_tap_control_block_map(sat)
     {
         for (control_block, (script, ver)) in block_map {
-            if *ver == crate::descriptor::mux::mux_leaf_version() {
+            if *ver == crate::descriptor::mux::mux_leaf_version()
+                && control_block.leaf_version == *ver
+            {
                 // A leaf of version 0xc2: one of the two CHECKSIG multiplexer templates.
                 let leaf = match crate::descriptor::MuxLeaf::parse_script(script) {
                     Some(leaf) => leaf,
