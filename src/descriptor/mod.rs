@@ -398,7 +398,9 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.max_satisfaction_weight()?,
             Descriptor::Sh(ref sh) => sh.max_satisfaction_weight()?,
             Descriptor::Tr(ref tr) => tr.max_satisfaction_weight()?,
-            Descriptor::Mr(ref mr) => mr.max_weight_to_satisfy()?.to_wu() as usize + 4,
+            // `Mr::max_weight_to_satisfy` leaves out the one byte of the witness stack
+            // length, so add it here along with the 4 bytes for the scriptSig length.
+            Descriptor::Mr(ref mr) => mr.max_weight_to_satisfy()?.to_wu() as usize + 5,
         };
         Ok(weight)
     }
