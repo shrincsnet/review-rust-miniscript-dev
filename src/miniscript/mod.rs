@@ -89,12 +89,21 @@ mod private {
         /// `AstElem` fragment. Dependent on display and clone because of Error
         /// Display code of type_check.
         pub fn from_ast(t: Terminal<Pk, Ctx>) -> Result<Miniscript<Pk, Ctx>, Error> {
-            let res = Miniscript {
+            let mut res = Miniscript {
                 ty: Type::type_check(&t)?,
                 ext: ExtData::type_check(&t)?,
                 node: t,
                 phantom: PhantomData,
             };
+            // A Tapscript `multi_a` starts with `n` signatures on the stack and peaks at
+            // `n + 1` items, so its extra execution overhead on top of the witness items
+            // is one element, not two.
+            if Ctx::sig_type() == crate::miniscript::context::SigType::Schnorr {
+                if let Terminal::MultiA(..) = res.node {
+                    res.ext.exec_stack_elem_count_sat = Some(1);
+                    res.ext.exec_stack_elem_count_dissat = Some(1);
+                }
+            }
             // TODO: This recursion depth is based on segwitv0.
             // We can relax this in tapscript, but this should be good for almost
             // all practical cases and we can revisit this if needed.
