@@ -140,7 +140,9 @@ Enabling the `no-std` feature does not disable `std`. To disable the `std` featu
 This library should always compile with any combination of features on **Rust 1.56.1**.
 
 Some dependencies do not play nicely with our MSRV, if you are running the tests
-you may need to pin some dependencies. See `./contrib/test.sh` for current pinning.
+you may need to pin some dependencies. The versions to use are recorded in
+`Cargo-minimal.lock`. The Rust 1.56.1 job in `.github/workflows/rust.yml` copies that file to
+`Cargo.lock` before it runs its test script, so do the same to reproduce that job locally.
 
 ## Contributing
 

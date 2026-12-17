@@ -93,6 +93,10 @@ pub enum InputError {
     /// This error is returned when both script path and key paths could not be
     /// satisfied. We cannot return a detailed error because we try all miniscripts
     /// in script spend path, we cannot know which miniscript failed.
+    ///
+    /// A P2MR (`mr()`) input has no key path, only script paths. For such an input this error
+    /// means that no leaf has enough signatures yet, which is the normal state of a PSBT that is
+    /// still waiting for cosigners.
     CouldNotSatisfyTr,
     /// Error doing an interpreter-check on a finalized psbt
     Interpreter(interpreter::Error),
