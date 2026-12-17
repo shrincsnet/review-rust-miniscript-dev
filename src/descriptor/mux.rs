@@ -42,7 +42,8 @@ use bitcoin::{Script, ScriptBuf, XOnlyPublicKey};
 use crate::prelude::*;
 use crate::util::varint_len;
 use crate::{
-    expression, Error, FromStrKey, MiniscriptKey, Satisfier, ToPublicKey, TranslateErr, Translator,
+    expression, Error, FromStrKey, MiniscriptKey, Satisfier, ScriptContext, Tap, ToPublicKey,
+    TranslateErr, Translator,
 };
 
 /// The consensus value of the tapscript leaf version whose signature opcodes take flagged keys.
@@ -73,6 +74,20 @@ pub const PSBT_SHRINCS_SIG_SUBTYPE: u8 = 0x00;
 /// The leaf version `0xc2` as a [`LeafVersion`].
 pub fn mux_leaf_version() -> LeafVersion {
     LeafVersion::from_consensus(TAPROOT_LEAF_MUX).expect("0xc2 is a valid future leaf version")
+}
+
+/// Errors unless all multipath lengths greater than one are equal. Lengths of zero or one belong
+/// to keys which are not multipath keys and are ignored.
+pub(crate) fn check_multipath_lens(lens: impl Iterator<Item = usize>) -> Result<(), Error> {
+    let mut expected = None;
+    for n in lens.filter(|n| *n > 1) {
+        match expected {
+            None => expected = Some(n),
+            Some(e) if e != n => return Err(Error::MultipathDescLenMismatch),
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// A 48-byte SHRINCS public key: `pk_seed || sl_root || sf_root`.
@@ -273,7 +288,18 @@ impl<Pk: MiniscriptKey> MuxLeaf<Pk> {
                 return Err(Error::Unexpected(format!("duplicate key {} in multi_mux", key)));
             }
         }
-        Ok(MuxLeaf { k: Some(k), keys })
+        let leaf = MuxLeaf { k: Some(k), keys };
+        leaf.check_keys()?;
+        Ok(leaf)
+    }
+
+    /// Rejects keys that are not allowed in taproot (such as uncompressed keys) and multipath
+    /// keys of different lengths.
+    fn check_keys(&self) -> Result<(), Error> {
+        for pk in self.iter_pk() {
+            Tap::check_pk(pk)?;
+        }
+        check_multipath_lens(self.iter_pk().map(|pk| pk.num_der_paths()))
     }
 
     /// The number of signatures required.
@@ -339,7 +365,7 @@ impl<Pk: MiniscriptKey> MuxLeaf<Pk> {
     /// Checks the structural validity of the leaf.
     pub fn sanity_check(&self) -> Result<(), Error> {
         match self.k {
-            None if self.keys.len() == 1 => Ok(()),
+            None if self.keys.len() == 1 => self.check_keys(),
             None => Err(Error::Unexpected("pk_mux takes exactly one key".to_string())),
             Some(k) => Self::multi(k, self.keys.clone()).map(|_| ()),
         }
@@ -361,6 +387,22 @@ impl<Pk: MiniscriptKey> MuxLeaf<Pk> {
 }
 
 impl<Pk: MiniscriptKey + ToPublicKey> MuxLeaf<Pk> {
+    /// Errors if two keys are the same once encoded for the script (flag byte plus 32-byte x-only
+    /// key). A plain key and its `02`-prefixed form, or the same key with two origins, encode
+    /// identically and the script parser rejects such a leaf.
+    pub fn check_distinct_encoded(&self) -> Result<(), Error> {
+        let encoded: Vec<Vec<u8>> = self.keys.iter().map(|key| key.to_bytes()).collect();
+        for (i, bytes) in encoded.iter().enumerate() {
+            if encoded[..i].contains(bytes) {
+                return Err(Error::Unexpected(format!(
+                    "duplicate key {} in multi_mux",
+                    self.keys[i]
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Encodes the leaf script.
     pub fn encode(&self) -> ScriptBuf {
         let mut builder = script::Builder::new();
@@ -387,6 +429,9 @@ impl<Pk: MiniscriptKey + ToPublicKey> MuxLeaf<Pk> {
     /// block), using the signatures `satisfier` has for the leaf. If more than `k` signatures are
     /// available the smallest ones are used. Returns `None` if fewer than `k` are available.
     pub fn satisfy<S: Satisfier<Pk>>(&self, satisfier: &S) -> Option<Vec<Vec<u8>>> {
+        if self.check_distinct_encoded().is_err() {
+            return None;
+        }
         let leaf_hash = self.leaf_hash();
         let mut sigs: Vec<Option<Vec<u8>>> = self
             .keys
@@ -493,7 +538,9 @@ impl<Pk: FromStrKey> MuxLeaf<Pk> {
             }
             expression::terminal(&tree.args[0], ShrincsPk::from_str).map(MuxKey::Shrincs)
         } else {
-            expression::terminal(tree, Pk::from_str).map(MuxKey::Schnorr)
+            let pk = expression::terminal(tree, Pk::from_str)?;
+            Tap::check_pk(&pk)?;
+            Ok(MuxKey::Schnorr(pk))
         }
     }
 }
@@ -652,6 +699,31 @@ mod tests {
         bytes[1] = 0x03;
         assert!(Leaf::parse_script(Script::from_bytes(&bytes)).is_none());
         assert!(Leaf::parse_script(Script::from_bytes(&[])).is_none());
+    }
+
+    #[test]
+    fn rejects_aliased_uncompressed_and_mismatched_keys() {
+        // The same x-only key written plain and with a 02 prefix encodes identically.
+        type Definite = MuxLeaf<DefiniteDescriptorKey>;
+        Definite::from_str(&format!("multi_mux(2,{},02{})", K1, K1))
+            .unwrap()
+            .check_distinct_encoded()
+            .unwrap_err();
+        Definite::from_str(&format!("multi_mux(2,{},{})", K1, K2))
+            .unwrap()
+            .check_distinct_encoded()
+            .unwrap();
+
+        // Uncompressed keys are not allowed in taproot.
+        let uncompressed = "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+        Definite::from_str(&format!("pk_mux({})", uncompressed)).unwrap_err();
+        Definite::from_str(&format!("multi_mux(1,{},{})", K1, uncompressed)).unwrap_err();
+
+        // Multipath keys must all have the same number of paths.
+        type Multi = MuxLeaf<DescriptorPublicKey>;
+        Multi::from_str(&format!("multi_mux(1,{0}/<0;1>/*,{0}/<0;1;2>/*)", XPUB)).unwrap_err();
+        Multi::from_str(&format!("multi_mux(1,{0}/<0;1;2>/*,{0}/<0;1>/*)", XPUB)).unwrap_err();
+        Multi::from_str(&format!("multi_mux(1,{0}/<0;1>/*,{0}/<2;3>/*)", XPUB)).unwrap();
     }
 
     #[test]
