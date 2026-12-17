@@ -301,6 +301,17 @@ impl<'psbt, Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for PsbtInputSatisfie
         Some(&self.psbt.inputs[self.index].tap_scripts)
     }
 
+    fn lookup_raw_pkh_x_only_pk(
+        &self,
+        pkh: &hash160::Hash,
+    ) -> Option<bitcoin::secp256k1::XOnlyPublicKey> {
+        self.psbt.inputs[self.index]
+            .tap_key_origins
+            .keys()
+            .find(|x_only_pk| x_only_pk.to_pubkeyhash(SigType::Schnorr) == *pkh)
+            .copied()
+    }
+
     fn lookup_raw_pkh_tap_leaf_script_sig(
         &self,
         pkh: &(hash160::Hash, TapLeafHash),
