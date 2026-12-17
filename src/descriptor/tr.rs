@@ -13,7 +13,7 @@ use bitcoin::{opcodes, Address, Network, ScriptBuf, Weight};
 use sync::Arc;
 
 use super::checksum::{self, verify_checksum};
-use super::mux::{MuxLeaf, SHRINCS_MAX_SIGNATURE_SIZE};
+use super::mux::{check_multipath_lens, MuxLeaf, SHRINCS_MAX_SIGNATURE_SIZE};
 use crate::descriptor::DefiniteDescriptorKey;
 use crate::expression::{self, FromTree};
 use crate::miniscript::satisfy::{Placeholder, Satisfaction, SchnorrSigType, Witness};
@@ -260,6 +260,23 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
     /// Create a new [`Tr`] descriptor from internal key and [`TapTree`]
     pub fn new(internal_key: Pk, tree: Option<TapTree<Pk>>) -> Result<Self, Error> {
         Tap::check_pk(&internal_key)?;
+        let mut path_lens = vec![internal_key.num_der_paths()];
+        if let Some(t) = &tree {
+            for (_depth, leaf) in t.iter_leaves() {
+                match leaf {
+                    TapLeaf::Miniscript(ms) => {
+                        path_lens.extend(ms.iter_pk().map(|k| k.num_der_paths()))
+                    }
+                    TapLeaf::Mux(mux) => {
+                        for pk in mux.iter_pk() {
+                            Tap::check_pk(pk)?;
+                            path_lens.push(pk.num_der_paths());
+                        }
+                    }
+                }
+            }
+        }
+        check_multipath_lens(path_lens.into_iter())?;
         let nodes = tree.as_ref().map(|t| t.height()).unwrap_or(0);
 
         if nodes <= TAPROOT_CONTROL_MAX_NODE_COUNT {
