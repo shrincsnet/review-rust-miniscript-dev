@@ -141,41 +141,44 @@ impl<T: TreeLike> Iterator for PostOrderIter<T> {
     type Item = PostOrderIterItem<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut current = self.stack.pop()?;
+        // Loop (rather than recurse) so that deep trees do not use call-stack space.
+        loop {
+            let mut current = self.stack.pop()?;
 
-        if !current.processed {
-            current.processed = true;
+            if !current.processed {
+                current.processed = true;
 
-            // When we first encounter an item, it is completely unknown; it is
-            // nominally the next item to be yielded, but it might have children,
-            // and if so, they come first
-            let current_stack_idx = self.stack.len();
-            let n_children = current.elem.n_children();
-            self.stack.push(current);
-            for idx in (0..n_children).rev() {
-                self.stack.push(IterStackItem::unprocessed(
-                    self.stack[current_stack_idx].elem.nth_child(idx).unwrap(),
-                    Some(current_stack_idx),
-                ));
+                // When we first encounter an item, it is completely unknown; it is
+                // nominally the next item to be yielded, but it might have children,
+                // and if so, they come first
+                let current_stack_idx = self.stack.len();
+                let n_children = current.elem.n_children();
+                self.stack.push(current);
+                for idx in (0..n_children).rev() {
+                    self.stack.push(IterStackItem::unprocessed(
+                        self.stack[current_stack_idx].elem.nth_child(idx).unwrap(),
+                        Some(current_stack_idx),
+                    ));
+                }
+                continue;
+            } else {
+                // The second time we encounter an item, we have dealt with its children,
+                // updated the child indices for this item, and are now ready to yield it
+                // rather than putting it back in the stack.
+                //
+                // Before yielding though, we must the item's parent's child indices with
+                // this item's index.
+                if let Some(idx) = current.parent_stack_idx {
+                    self.stack[idx].child_indices.push(self.index);
+                }
+
+                self.index += 1;
+                return Some(PostOrderIterItem {
+                    node: current.elem,
+                    index: self.index - 1,
+                    child_indices: current.child_indices,
+                });
             }
-            self.next()
-        } else {
-            // The second time we encounter an item, we have dealt with its children,
-            // updated the child indices for this item, and are now ready to yield it
-            // rather than putting it back in the stack.
-            //
-            // Before yielding though, we must the item's parent's child indices with
-            // this item's index.
-            if let Some(idx) = current.parent_stack_idx {
-                self.stack[idx].child_indices.push(self.index);
-            }
-
-            self.index += 1;
-            Some(PostOrderIterItem {
-                node: current.elem,
-                index: self.index - 1,
-                child_indices: current.child_indices,
-            })
         }
     }
 }
@@ -311,5 +314,53 @@ impl<T: TreeLike + Clone> PreOrderIterItem<T> {
             n_children_yielded: self.n_children_yielded + 1,
             is_complete: self.n_children_yielded + 1 == n_children,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chain of unary nodes; `Chain(n)` has a single child `Chain(n - 1)`,
+    /// and `Chain(0)` is a leaf. Cheap to build and drop at any depth.
+    #[derive(Clone, Copy)]
+    struct Chain(usize);
+
+    impl TreeLike for Chain {
+        fn as_node(&self) -> Tree<Self> {
+            if self.0 == 0 {
+                Tree::Nullary
+            } else {
+                Tree::Unary(Chain(self.0 - 1))
+            }
+        }
+    }
+
+    #[test]
+    fn post_order_small_chain_order() {
+        let items: Vec<_> = Chain(3).post_order_iter().collect();
+        assert_eq!(items.len(), 4);
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(item.index, i);
+            assert_eq!(item.node.0, i);
+            if i == 0 {
+                assert!(item.child_indices.is_empty());
+            } else {
+                assert_eq!(item.child_indices, vec![i - 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn post_order_very_deep_tree_does_not_overflow() {
+        let depth = 100_000;
+        let mut count = 0;
+        let mut last_index = 0;
+        for item in Chain(depth).post_order_iter() {
+            count += 1;
+            last_index = item.index;
+        }
+        assert_eq!(count, depth + 1);
+        assert_eq!(last_index, depth);
     }
 }
