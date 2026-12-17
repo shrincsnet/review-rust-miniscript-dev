@@ -142,6 +142,36 @@ pub const PSBT_P2MR_LEAF_SCRIPT_SUBTYPE: u8 = 0x00;
 /// The PSBT proprietary subtype of a P2MR signature. See [`PSBT_P2MR_PREFIX`].
 pub const PSBT_P2MR_SIG_SUBTYPE: u8 = 0x01;
 
+#[cfg(test)]
+mod witness_count_boundary_tests {
+    use super::*;
+
+    fn leaf_with_keys(n: usize) -> MrLeaf {
+        let keys: Vec<MrKey> = (0..n)
+            .map(|i| {
+                let mut bytes = [0u8; 48];
+                bytes[0] = (i >> 8) as u8;
+                bytes[1] = i as u8;
+                MrKey::Shrincs(ShrincsPk::from_slice(&bytes).expect("48 bytes"))
+            })
+            .collect();
+        MrLeaf::multi(1, keys).expect("valid multi_mr")
+    }
+
+    #[test]
+    fn full_witness_item_count_varint_boundary() {
+        // The full witness stack holds one item per key, plus the leaf script and the
+        // control block. Its length prefix grows from 1 to 3 bytes at 253 items, i.e. at 251
+        // keys, even though the key count alone still fits in one byte.
+        for (keys, expected_len) in [(250usize, 1usize), (251, 3), (252, 3)] {
+            let leaf = leaf_with_keys(keys);
+            assert_eq!(leaf.max_satisfaction_witness_elements(), keys);
+            assert_eq!(varint_len(leaf.max_satisfaction_witness_elements() + 2), expected_len);
+        }
+        assert_eq!(varint_len(251), 1);
+    }
+}
+
 fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {
