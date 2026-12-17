@@ -486,7 +486,10 @@ fn interpreter_inp_check<C: secp256k1::Verification, T: Borrow<TxOut>>(
 /// Finalize the psbt. This function takes in a mutable reference to psbt
 /// and populates the final_witness and final_scriptsig
 /// of the psbt assuming all of the inputs are miniscript as per BIP174.
-/// If any of the inputs is not miniscript, this returns a parsing error
+/// Taproot inputs spending through a mux leaf and P2MR inputs are finalized
+/// through the same input helper as miniscript inputs. Any other input whose
+/// script cannot be parsed as miniscript returns a parsing error, and a taproot
+/// or P2MR input for which no leaf can be satisfied also returns an error.
 /// For satisfaction of individual inputs, use the satisfy API.
 /// This function also performs a sanity interpreter check on the
 /// finalized psbt which involves checking the signatures/ preimages/timelocks.
