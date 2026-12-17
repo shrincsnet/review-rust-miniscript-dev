@@ -489,6 +489,42 @@ fn parse_secp256k1(s: &str) -> Result<XOnlyPublicKey, Error> {
         .ok_or_else(|| Error::Unexpected(format!("invalid x-only secp256k1 public key `{}`", s)))
 }
 
+#[cfg(test)]
+mod oversized_sig_tests {
+    use super::*;
+
+    struct FixedSigs(Vec<(MrKey, Vec<u8>)>);
+
+    impl Satisfier<bitcoin::PublicKey> for FixedSigs {
+        fn lookup_mr_sig(&self, key: &MrKey, _leaf_hash: &TapLeafHash) -> Option<Vec<u8>> {
+            self.0.iter().find(|(k, _)| k == key).map(|(_, s)| s.clone())
+        }
+    }
+
+    fn key(byte: u8) -> MrKey { MrKey::P521(P521Pk::from_bytes([byte; P521_PUBLIC_KEY_SIZE])) }
+
+    #[test]
+    fn oversized_signature_is_not_a_satisfaction() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let one_key = MrLeaf::single(a);
+        let two_keys = MrLeaf::multi(2, vec![b, c]).unwrap();
+        let sats = FixedSigs(vec![
+            (a, vec![1u8; P2MR_PQC_MAX_STACK_ELEMENT_SIZE + 1]),
+            (b, vec![1u8; 5778]),
+            (c, vec![1u8; 5778]),
+        ]);
+
+        // The one-key leaf would be smaller, but its signature is invalid.
+        assert!(one_key.satisfy::<bitcoin::PublicKey, _>(&sats).is_none());
+        let wit = two_keys.satisfy::<bitcoin::PublicKey, _>(&sats).unwrap();
+        assert_eq!(wit.len(), 2);
+
+        // A signature of exactly the maximum size is still accepted.
+        let at_limit = FixedSigs(vec![(a, vec![1u8; P2MR_PQC_MAX_STACK_ELEMENT_SIZE])]);
+        assert!(one_key.satisfy::<bitcoin::PublicKey, _>(&at_limit).is_some());
+    }
+}
+
 impl fmt::Display for MrKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -630,7 +666,13 @@ impl MrLeaf {
         let mut sigs: Vec<Option<Vec<u8>>> = self
             .keys
             .iter()
-            .map(|key| satisfier.lookup_mr_sig(key, &leaf_hash))
+            // An entry above the maximum stack element size can never be valid: ignore it, so
+            // that a leaf which depends on one is not satisfiable.
+            .map(|key| {
+                satisfier
+                    .lookup_mr_sig(key, &leaf_hash)
+                    .filter(|sig| sig.len() <= P2MR_PQC_MAX_STACK_ELEMENT_SIZE)
+            })
             .collect();
 
         // Keep the `k` smallest signatures; an empty item means "this key does not sign".
