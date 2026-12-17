@@ -126,7 +126,14 @@ pub const P2MR_PQC_MAX_STACK_ELEMENT_SIZE: usize = 6000;
 /// The maximum number of keys in a `multi_mr`.
 pub const MR_MAX_KEYS: usize = 999;
 /// The maximum depth of a leaf in the script tree.
-pub const MR_MAX_DEPTH: usize = 128;
+///
+/// The PSBT leaf-script key of a leaf holds its whole control block (`1 + 32 * depth` bytes), and
+/// rust-bitcoin reads at most 1024 bytes of proprietary key data. A leaf deeper than 31 would give
+/// a PSBT that serializes but cannot be parsed back, so deeper trees are rejected.
+pub const MR_MAX_DEPTH: usize = 31;
+
+// A control block of the deepest allowed leaf must fit in the key data rust-bitcoin can parse.
+const _: () = assert!(1 + 32 * MR_MAX_DEPTH <= 1024);
 /// The PSBT proprietary key prefix of the P2MR input fields.
 ///
 /// Two subtypes are defined:
