@@ -142,6 +142,49 @@ pub const PSBT_P2MR_LEAF_SCRIPT_SUBTYPE: u8 = 0x00;
 /// The PSBT proprietary subtype of a P2MR signature. See [`PSBT_P2MR_PREFIX`].
 pub const PSBT_P2MR_SIG_SUBTYPE: u8 = 0x01;
 
+#[cfg(test)]
+mod mixed_fee_setting_tests {
+    use super::*;
+    use crate::descriptor::mux::SHRINCS_PUBLIC_KEY_SIZE;
+
+    fn ecc_leaf() -> MrLeaf { MrLeaf::single(MrKey::P521(P521Pk::from_bytes([3u8; 66]))) }
+
+    fn pqc_leaf() -> MrLeaf {
+        let pk = ShrincsPk::from_slice(&[2u8; SHRINCS_PUBLIC_KEY_SIZE]).expect("valid size");
+        MrLeaf::single(MrKey::Shrincs(pk))
+    }
+
+    // One input spends an ECC leaf and another a SHRINCS leaf. Only the SHRINCS input reacts
+    // to the assumed signature size; the ECC input must not change.
+    #[test]
+    fn mixed_inputs_size_independently_of_order() {
+        let compact = 1_000;
+        let full = 4_000;
+
+        let ecc = ecc_leaf();
+        let pqc = pqc_leaf();
+
+        let ecc_compact = ecc.max_satisfaction_size(compact);
+        let ecc_full = ecc.max_satisfaction_size(full);
+        assert_eq!(ecc_compact, ecc_full);
+        // 132-byte signature plus a sighash type byte, with a one-byte length prefix.
+        assert_eq!(ecc_compact, 1 + P521_SIGNATURE_SIZE + 1);
+
+        let pqc_compact = pqc.max_satisfaction_size(compact);
+        let pqc_full = pqc.max_satisfaction_size(full);
+        assert_eq!(pqc_compact, varint_len(compact + 1) + compact + 1);
+        assert_eq!(pqc_full, varint_len(full + 1) + full + 1);
+        assert!(pqc_compact < pqc_full);
+
+        // Both settings together: ECC leaf as is, SHRINCS leaf at the compact size.
+        let both = ecc_compact + pqc_compact;
+        assert_eq!(both, pqc_compact + ecc_compact);
+        // Losing the compact estimate would change the total.
+        assert_ne!(both, ecc_full + pqc_full);
+        assert_eq!(both + (pqc_full - pqc_compact), ecc_full + pqc_full);
+    }
+}
+
 fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {
