@@ -129,6 +129,10 @@ pub enum InputError {
     MissingWitnessScript,
     ///Missing both the witness and non-witness utxo
     MissingUtxo,
+    /// An input index or a previous output index is out of bounds while looking up a UTXO
+    UtxoIndexOutOfBounds,
+    /// The non-witness utxo transaction id does not match the previous output of the input
+    NonWitnessUtxoTxidMismatch,
     /// Non empty Witness script for p2sh
     NonEmptyWitnessScript,
     /// Non empty Redeem script
@@ -161,6 +165,8 @@ impl error::Error for InputError {
             | MissingPubkey
             | MissingWitnessScript
             | MissingUtxo
+            | UtxoIndexOutOfBounds
+            | NonWitnessUtxoTxidMismatch
             | NonEmptyWitnessScript
             | NonEmptyRedeemScript
             | NonStandardSighashType(_)
@@ -198,6 +204,13 @@ impl fmt::Display for InputError {
             InputError::MissingUtxo => {
                 write!(f, "PSBT is missing both witness and non-witness UTXO")
             }
+            InputError::UtxoIndexOutOfBounds => {
+                write!(f, "PSBT input or UTXO output index is out of bounds")
+            }
+            InputError::NonWitnessUtxoTxidMismatch => write!(
+                f,
+                "PSBT non-witness UTXO txid does not match the previous output of the input"
+            ),
             InputError::MissingWitnessScript => write!(f, "PSBT is missing witness script"),
             InputError::MissingPubkey => write!(f, "Missing pubkey for a pkh/wpkh"),
             InputError::NonEmptyRedeemScript => {

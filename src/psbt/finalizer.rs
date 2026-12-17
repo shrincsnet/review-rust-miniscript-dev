@@ -131,20 +131,46 @@ pub(super) fn get_scriptpubkey(psbt: &Psbt, index: usize) -> Result<ScriptBuf, I
 
 // Get the spending utxo for this psbt input
 pub(super) fn get_utxo(psbt: &Psbt, index: usize) -> Result<&bitcoin::TxOut, InputError> {
-    let inp = &psbt.inputs[index];
+    let inp = psbt
+        .inputs
+        .get(index)
+        .ok_or(InputError::UtxoIndexOutOfBounds)?;
     let utxo = if let Some(ref witness_utxo) = inp.witness_utxo {
         witness_utxo
     } else if let Some(ref non_witness_utxo) = inp.non_witness_utxo {
-        let vout = psbt.unsigned_tx.input[index].previous_output.vout;
-        &non_witness_utxo.output[vout as usize]
+        let previous_output = &psbt
+            .unsigned_tx
+            .input
+            .get(index)
+            .ok_or(InputError::UtxoIndexOutOfBounds)?
+            .previous_output;
+        if non_witness_utxo.compute_txid() != previous_output.txid {
+            return Err(InputError::NonWitnessUtxoTxidMismatch);
+        }
+        non_witness_utxo
+            .output
+            .get(previous_output.vout as usize)
+            .ok_or(InputError::UtxoIndexOutOfBounds)?
     } else {
         return Err(InputError::MissingUtxo);
     };
     Ok(utxo)
 }
 
+// Returns an error unless the psbt has exactly one input map per transaction input.
+fn check_input_count(psbt: &Psbt) -> Result<(), Error> {
+    if psbt.inputs.len() != psbt.unsigned_tx.input.len() {
+        return Err(Error::WrongInputCount {
+            in_tx: psbt.unsigned_tx.input.len(),
+            in_map: psbt.inputs.len(),
+        });
+    }
+    Ok(())
+}
+
 /// Get the Prevouts for the psbt
 pub(super) fn prevouts(psbt: &Psbt) -> Result<Vec<&bitcoin::TxOut>, super::Error> {
+    check_input_count(psbt)?;
     let mut utxos = vec![];
     for i in 0..psbt.inputs.len() {
         let utxo_ref = get_utxo(psbt, i).map_err(|e| Error::InputError(e, i))?;
@@ -325,6 +351,7 @@ pub fn interpreter_check<C: secp256k1::Verification>(
     psbt: &Psbt,
     secp: &Secp256k1<C>,
 ) -> Result<(), Error> {
+    check_input_count(psbt)?;
     let utxos = prevouts(psbt)?;
     let utxos = &Prevouts::All(&utxos);
     for (index, input) in psbt.inputs.iter().enumerate() {
@@ -427,6 +454,43 @@ fn mr_spend_commitment_check(spk: &Script, witness: &Witness) -> Option<bool> {
     )
 }
 
+// The interpreter evaluates miniscripts, and a leaf of version 0xc2 is not one: its
+// signatures use other schemes and another `key_version`. For such a spend only the taproot
+// commitment is checked; verifying the signatures is left to the caller.
+// The same goes for a P2MR output, whose keys are not secp256k1 keys at all.
+// This only needs the scriptPubKey of the input being checked, not the other inputs' UTXOs.
+// Returns `None` if the spend is not of one of these kinds.
+fn commitment_spend_check<C: secp256k1::Verification>(
+    secp: &Secp256k1<C>,
+    index: usize,
+    spk: &Script,
+    witness: &Witness,
+    script_sig: &Script,
+) -> Option<Result<(), Error>> {
+    if !script_sig.is_empty() {
+        return None;
+    }
+    let to_result = |valid: bool| {
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::InputError(
+                InputError::Interpreter(interpreter::Error::ControlBlockVerificationError),
+                index,
+            ))
+        }
+    };
+    if let Some(valid) = mr_spend_commitment_check(spk, witness) {
+        return Some(to_result(valid));
+    }
+    if spk.is_p2tr() {
+        if let Some(valid) = mux_spend_commitment_check(secp, spk, witness) {
+            return Some(to_result(valid));
+        }
+    }
+    None
+}
+
 fn interpreter_inp_check<C: secp256k1::Verification, T: Borrow<TxOut>>(
     psbt: &Psbt,
     secp: &Secp256k1<C>,
@@ -437,33 +501,8 @@ fn interpreter_inp_check<C: secp256k1::Verification, T: Borrow<TxOut>>(
 ) -> Result<(), Error> {
     let spk = get_scriptpubkey(psbt, index).map_err(|e| Error::InputError(e, index))?;
 
-    // The interpreter evaluates miniscripts, and a leaf of version 0xc2 is not one: its
-    // signatures use other schemes and another `key_version`. For such a spend only the taproot
-    // commitment is checked here; verifying the signatures is left to the caller.
-    // The same goes for a P2MR output, whose keys are not secp256k1 keys at all.
-    if script_sig.is_empty() {
-        if let Some(valid) = mr_spend_commitment_check(&spk, witness) {
-            return if valid {
-                Ok(())
-            } else {
-                Err(Error::InputError(
-                    InputError::Interpreter(interpreter::Error::ControlBlockVerificationError),
-                    index,
-                ))
-            };
-        }
-    }
-    if spk.is_p2tr() && script_sig.is_empty() {
-        if let Some(valid) = mux_spend_commitment_check(secp, &spk, witness) {
-            return if valid {
-                Ok(())
-            } else {
-                Err(Error::InputError(
-                    InputError::Interpreter(interpreter::Error::ControlBlockVerificationError),
-                    index,
-                ))
-            };
-        }
+    if let Some(res) = commitment_spend_check(secp, index, &spk, witness, script_sig) {
+        return res;
     }
 
     // Now look at all the satisfied constraints. If everything is filled in
@@ -560,6 +599,15 @@ fn finalize_input_helper<C: secp256k1::Verification>(
     };
 
     let witness = bitcoin::Witness::from_slice(&witness);
+
+    // P2MR and 0xc2 spends only check the output commitment, which needs just this input's
+    // scriptPubKey. Do not require UTXO data from unrelated inputs for them.
+    let spk = get_scriptpubkey(psbt, index).map_err(|e| Error::InputError(e, index))?;
+    if let Some(res) = commitment_spend_check(secp, index, &spk, &witness, &script_sig) {
+        res?;
+        return Ok((witness, script_sig));
+    }
+
     let utxos = prevouts(psbt)?;
     let utxos = &Prevouts::All(&utxos);
     interpreter_inp_check(psbt, secp, index, utxos, &witness, &script_sig)?;
@@ -621,6 +669,109 @@ mod tests {
 
         let expected = Psbt::deserialize(&Vec::<u8>::from_hex("70736274ff01009a020000000258e87a21b56daf0c23be8e7070456c336f7cbaa5c8757924f545887bb2abdd750000000000ffffffff838d0427d0ec650a68aa46bb0b098aea4422c071b2ca78352a077959d07cea1d0100000000ffffffff0270aaf00800000000160014d85c2b71d0060b09c9886aeb815e50991dda124d00e1f5050000000016001400aea9a2e5f0f876a588df5546e8742d1d87008f00000000000100bb0200000001aad73931018bd25f84ae400b68848be09db706eac2ac18298babee71ab656f8b0000000048473044022058f6fc7c6a33e1b31548d481c826c015bd30135aad42cd67790dab66d2ad243b02204a1ced2604c6735b6393e5b41691dd78b00f0c5942fb9f751856faa938157dba01feffffff0280f0fa020000000017a9140fb9463421696b82c833af241c78c17ddbde493487d0f20a270100000017a91429ca74f8a08f81999428185c97b5d852e4063f6187650000000107da00473044022074018ad4180097b873323c0015720b3684cc8123891048e7dbcd9b55ad679c99022073d369b740e3eb53dcefa33823c8070514ca55a7dd9544f157c167913261118c01483045022100f61038b308dc1da865a34852746f015772934208c6d24454393cd99bdf2217770220056e675a675a6d0a02b85b14e5e29074d8a25a9b5760bea2816f661910a006ea01475221029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f2102dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d752ae0001012000c2eb0b0000000017a914b7f5faf40e3d40a5a459b1db3535f2b72fa921e8870107232200208c2353173743b595dfb4a07b72ba8e42e3797da74e87fe7d9d7497e3b20289030108da0400473044022062eb7a556107a7c73f45ac4ab5a1dddf6f7075fb1275969a7f383efff784bcb202200c05dbb7470dbf2f08557dd356c7325c1ed30913e996cd3840945db12228da5f01473044022065f45ba5998b59a27ffe1a7bed016af1f1f90d54b3aa8f7450aa5f56a25103bd02207f724703ad1edb96680b284b56d4ffcb88f7fb759eabbe08aa30f29b851383d20147522103089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc21023add904f3d6dcf59ddb906b0dee23529b7ffb9ed50e5e86151926860221f0e7352ae00220203a9a4c37f5996d3aa25dbac6b570af0650394492942460b354753ed9eeca5877110d90c6a4f000000800000008004000080002202027f6399757d2eff55a136ad02c684b1838b6556e5f1b6b34282a94b6b5005109610d90c6a4f00000080000000800500008000").unwrap()).unwrap();
         assert_eq!(psbt, expected);
+    }
+
+    #[test]
+    fn get_utxo_returns_errors_for_malformed_non_witness_utxo() {
+        let prev_tx = Transaction {
+            version: transaction::Version::ONE,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![TxOut {
+                value: bitcoin::Amount::from_sat(1000),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        };
+        let mut psbt = Psbt::from_unsigned_tx(Transaction {
+            version: transaction::Version::ONE,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![],
+        })
+        .unwrap();
+        psbt.inputs[0].non_witness_utxo = Some(prev_tx.clone());
+
+        // Valid reference.
+        psbt.unsigned_tx.input[0].previous_output =
+            bitcoin::OutPoint { txid: prev_tx.compute_txid(), vout: 0 };
+        assert!(matches!(get_utxo(&psbt, 0), Ok(_)));
+
+        // Output index out of range.
+        psbt.unsigned_tx.input[0].previous_output.vout = 5;
+        assert!(matches!(get_utxo(&psbt, 0), Err(InputError::UtxoIndexOutOfBounds)));
+
+        // Input index out of range.
+        assert!(matches!(get_utxo(&psbt, 3), Err(InputError::UtxoIndexOutOfBounds)));
+
+        // Txid does not match the previous transaction.
+        psbt.unsigned_tx.input[0].previous_output =
+            bitcoin::OutPoint { txid: bitcoin::OutPoint::null().txid, vout: 0 };
+        assert!(matches!(get_utxo(&psbt, 0), Err(InputError::NonWitnessUtxoTxidMismatch)));
+    }
+
+    #[test]
+    fn interpreter_check_rejects_input_count_mismatch() {
+        let tx = Transaction {
+            version: transaction::Version::ONE,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default(), TxIn::default()],
+            output: vec![],
+        };
+        let secp = Secp256k1::verification_only();
+
+        // More psbt input maps than transaction inputs.
+        let mut psbt = Psbt::from_unsigned_tx(tx.clone()).unwrap();
+        psbt.inputs.push(Default::default());
+        assert!(matches!(
+            interpreter_check(&psbt, &secp),
+            Err(Error::WrongInputCount { in_tx: 2, in_map: 3 })
+        ));
+        assert!(matches!(
+            prevouts(&psbt),
+            Err(Error::WrongInputCount { in_tx: 2, in_map: 3 })
+        ));
+
+        // Fewer psbt input maps than transaction inputs.
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        psbt.inputs.pop();
+        assert!(matches!(
+            interpreter_check(&psbt, &secp),
+            Err(Error::WrongInputCount { in_tx: 2, in_map: 1 })
+        ));
+    }
+
+    #[test]
+    fn commitment_check_does_not_need_other_inputs_utxos() {
+        let secp = Secp256k1::verification_only();
+        let key: [u8; 32] = [
+            0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
+            0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b,
+            0x16, 0xf8, 0x17, 0x98,
+        ];
+        let mut spk_bytes = vec![0x51, 0x20];
+        spk_bytes.extend_from_slice(&key);
+        let spk = ScriptBuf::from_bytes(spk_bytes);
+
+        // A script path spend through a leaf of version 0xc2 with a control block that does not
+        // commit to the output key.
+        let mut control_block = vec![0xc2];
+        control_block.extend_from_slice(&key);
+        let witness = Witness::from_slice(&[vec![0x51], control_block]);
+
+        // Only the scriptPubKey of the input being checked is passed in, so no UTXO from any
+        // other input is required to reach a verdict.
+        let res = commitment_spend_check(&secp, 0, &spk, &witness, &ScriptBuf::new());
+        assert!(matches!(
+            res,
+            Some(Err(Error::InputError(
+                InputError::Interpreter(interpreter::Error::ControlBlockVerificationError),
+                0
+            )))
+        ));
+
+        // Other kinds of spends are left to the regular interpreter check.
+        let key_spend = Witness::from_slice(&[vec![0u8; 64]]);
+        assert!(commitment_spend_check(&secp, 0, &spk, &key_spend, &ScriptBuf::new()).is_none());
     }
 
     #[test]
