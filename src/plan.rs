@@ -284,18 +284,36 @@ impl Plan {
             DescriptorType::Bare
             | DescriptorType::Sh
             | DescriptorType::Pkh
-            | DescriptorType::ShSortedMulti => (
-                vec![],
-                stack
-                    .into_iter()
-                    .fold(Builder::new(), |builder, item| {
-                        use core::convert::TryFrom;
-                        let bytes = PushBytesBuf::try_from(item)
-                            .expect("All the possible placeholders can be made into PushBytesBuf");
-                        builder.push_slice(bytes)
-                    })
-                    .into_script(),
-            ),
+            | DescriptorType::ShSortedMulti => {
+                use core::convert::TryFrom;
+
+                let mut builder = Builder::new();
+                for (placeholder, item) in self.template.iter().zip(stack) {
+                    builder = match placeholder {
+                        // Use the minimal OP_1 encoding rather than a one-byte data push
+                        Placeholder::PushOne => builder.push_int(1),
+                        _ => {
+                            let bytes = PushBytesBuf::try_from(item).expect(
+                                "All the possible placeholders can be made into PushBytesBuf",
+                            );
+                            builder.push_slice(bytes)
+                        }
+                    };
+                }
+
+                // P2SH spends must end with a push of the redeemScript
+                if matches!(
+                    self.descriptor.desc_type(),
+                    DescriptorType::Sh | DescriptorType::ShSortedMulti
+                ) {
+                    let redeem_script = self.descriptor.explicit_script()?;
+                    let bytes = PushBytesBuf::try_from(redeem_script.into_bytes())
+                        .map_err(|_| Error::CouldNotSatisfy)?;
+                    builder = builder.push_slice(bytes);
+                }
+
+                (vec![], builder.into_script())
+            }
             DescriptorType::Wpkh | DescriptorType::Tr | DescriptorType::Mr => {
                 (stack, ScriptBuf::new())
             }
@@ -744,6 +762,65 @@ mod test {
 
     use super::*;
     use crate::*;
+
+    const TEST_PK: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    fn plan_with_template(
+        desc: &str,
+        template: Vec<Placeholder<DefiniteDescriptorKey>>,
+    ) -> Plan {
+        Plan {
+            template,
+            absolute_timelock: None,
+            relative_timelock: None,
+            descriptor: Descriptor::<DefiniteDescriptorKey>::from_str(desc).unwrap(),
+        }
+    }
+
+    #[test]
+    fn satisfy_sh_pushes_redeem_script_after_op_1() {
+        let plan = plan_with_template(
+            &format!("sh(pk({}))", TEST_PK),
+            vec![Placeholder::PushOne],
+        );
+        let redeem = plan.descriptor.explicit_script().unwrap();
+        assert!(redeem.len() < 76);
+
+        let (witness, script_sig) = plan.satisfy(&()).unwrap();
+        assert!(witness.is_empty());
+
+        let bytes = script_sig.as_bytes();
+        assert_eq!(bytes[0], 0x51); // OP_1, not OP_PUSHBYTES_1 0x01
+        assert_eq!(bytes[1] as usize, redeem.len());
+        assert_eq!(&bytes[2..], redeem.as_bytes());
+    }
+
+    #[test]
+    fn satisfy_sh_multi_pushes_redeem_script() {
+        let plan = plan_with_template(
+            &format!("sh(multi(1,{}))", TEST_PK),
+            vec![Placeholder::PushZero],
+        );
+        let redeem = plan.descriptor.explicit_script().unwrap();
+        assert!(redeem.len() < 76);
+
+        let (_, script_sig) = plan.satisfy(&()).unwrap();
+        let bytes = script_sig.as_bytes();
+        assert_eq!(bytes[0], 0x00); // OP_0
+        assert_eq!(bytes[1] as usize, redeem.len());
+        assert_eq!(&bytes[2..], redeem.as_bytes());
+    }
+
+    #[test]
+    fn satisfy_pkh_push_one_is_minimal_and_has_no_redeem_script() {
+        let plan = plan_with_template(
+            &format!("pkh({})", TEST_PK),
+            vec![Placeholder::PushOne],
+        );
+
+        let (_, script_sig) = plan.satisfy(&()).unwrap();
+        assert_eq!(script_sig.as_bytes(), &[0x51]);
+    }
 
     #[allow(clippy::type_complexity)]
     fn test_inner(
