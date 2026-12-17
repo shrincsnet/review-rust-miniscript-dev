@@ -46,8 +46,16 @@ fn script_from_stack_elem<Ctx: ScriptContext>(
             Miniscript::parse_with_ext(bitcoin::Script::from_bytes(sl), &ExtParams::allow_all())
                 .map_err(Error::from)
         }
-        stack::Element::Satisfied => Ok(Miniscript::TRUE),
-        stack::Element::Dissatisfied => Ok(Miniscript::FALSE),
+        stack::Element::Satisfied => Miniscript::parse_with_ext(
+            bitcoin::Script::from_bytes(&[0x01]),
+            &ExtParams::allow_all(),
+        )
+        .map_err(Error::from),
+        stack::Element::Dissatisfied => Miniscript::parse_with_ext(
+            bitcoin::Script::from_bytes(&[]),
+            &ExtParams::allow_all(),
+        )
+        .map_err(Error::from),
     }
 }
 
