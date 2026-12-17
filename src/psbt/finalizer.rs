@@ -32,10 +32,11 @@ use crate::{
 // descriptor from psbt because the information about all the scripts might not
 // be present. Also, currently the spec does not support hidden branches, so
 // inferring a descriptor is not possible
-fn construct_tap_witness(
+fn construct_tap_witness<C: secp256k1::Verification>(
     spk: &Script,
     sat: &PsbtInputSatisfier,
     allow_mall: bool,
+    secp: &Secp256k1<C>,
 ) -> Result<Vec<Vec<u8>>, InputError> {
     // When miniscript tries to finalize the PSBT, it doesn't have the full descriptor (which contained a pkh() fragment)
     // and instead resorts to parsing the raw script sig, which is translated into a "expr_raw_pkh" internally.
@@ -59,12 +60,18 @@ fn construct_tap_witness(
     {
         return Ok(vec![sig.to_vec()]);
     }
-    // Next script spends
+    // Next script spends. Only leaves whose control block commits to the output key can be used.
+    let output_key = XOnlyPublicKey::from_slice(&spk.as_bytes()[2..])
+        .map_err(|_| InputError::CouldNotSatisfyTr)?;
     let (mut min_wit, mut min_wit_len) = (None, None);
     if let Some(block_map) =
         <PsbtInputSatisfier as Satisfier<XOnlyPublicKey>>::lookup_tap_control_block_map(sat)
     {
         for (control_block, (script, ver)) in block_map {
+            // Skip entries which are not part of the spent output, before they can be ranked.
+            if !control_block.verify_taproot_commitment(secp, output_key, script) {
+                continue;
+            }
             if *ver == crate::descriptor::mux::mux_leaf_version() {
                 // A leaf of version 0xc2: one of the two CHECKSIG multiplexer templates.
                 let leaf = match crate::descriptor::MuxLeaf::parse_script(script) {
@@ -541,7 +548,7 @@ fn finalize_input_helper<C: secp256k1::Verification>(
             (wit, ScriptBuf::new())
         } else if spk.is_p2tr() {
             // Deal with tr case separately, unfortunately we cannot infer the full descriptor for Tr
-            let wit = construct_tap_witness(&spk, &sat, allow_mall)
+            let wit = construct_tap_witness(&spk, &sat, allow_mall, secp)
                 .map_err(|e| Error::InputError(e, index))?;
             (wit, ScriptBuf::new())
         } else {
@@ -602,6 +609,166 @@ pub(super) fn finalize_input<C: secp256k1::Verification>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod commitment_tests {
+    use bitcoin::hashes::hex::FromHex;
+    use bitcoin::opcodes::all::OP_CHECKSIG;
+    use bitcoin::taproot::{ControlBlock, TapLeafHash, TaprootBuilder, TaprootSpendInfo};
+    use bitcoin::{absolute, transaction, Amount, Transaction, TxIn};
+
+    use super::*;
+
+    const G_X: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const G2_X: &str = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const G3_X: &str = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+
+    fn key(hex: &str) -> XOnlyPublicKey {
+        XOnlyPublicKey::from_slice(&Vec::<u8>::from_hex(hex).unwrap()).unwrap()
+    }
+
+    fn pk_script(hex: &str) -> ScriptBuf {
+        bitcoin::script::Builder::new()
+            .push_x_only_key(&key(hex))
+            .push_opcode(OP_CHECKSIG)
+            .into_script()
+    }
+
+    fn info(
+        secp: &Secp256k1<bitcoin::secp256k1::VerifyOnly>,
+        scripts: &[&ScriptBuf],
+        ver: LeafVersion,
+    ) -> TaprootSpendInfo {
+        let depth = if scripts.len() == 1 { 0 } else { 1 };
+        let mut builder = TaprootBuilder::new();
+        for script in scripts {
+            builder = builder
+                .add_leaf_with_ver(depth, (*script).clone(), ver)
+                .unwrap();
+        }
+        builder.finalize(secp, key(G_X)).unwrap()
+    }
+
+    fn psbt_with_utxo(spk: ScriptBuf) -> Psbt {
+        let tx = Transaction {
+            version: transaction::Version::ONE,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![],
+        };
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        psbt.inputs[0].witness_utxo =
+            Some(TxOut { value: Amount::from_sat(1000), script_pubkey: spk });
+        psbt
+    }
+
+    // Returns the output script, a committed leaf script, another script and the control block of
+    // the committed leaf, all of the given leaf version.
+    fn committed_leaf(
+        secp: &Secp256k1<bitcoin::secp256k1::VerifyOnly>,
+        ver: LeafVersion,
+    ) -> (ScriptBuf, ScriptBuf, ScriptBuf, ControlBlock) {
+        let script_a = pk_script(G2_X);
+        let script_b = pk_script(G3_X);
+        let full = info(secp, &[&script_a, &script_b], ver);
+        let cb_a = full.control_block(&(script_a.clone(), ver)).unwrap();
+        let spk = ScriptBuf::new_p2tr_tweaked(full.output_key());
+        (spk, script_a, script_b, cb_a)
+    }
+
+    #[test]
+    fn mux_check_accepts_committed_leaf_with_and_without_annex() {
+        let secp = Secp256k1::verification_only();
+        let (spk, script_a, _, cb_a) = committed_leaf(&secp, crate::descriptor::mux::mux_leaf_version());
+        let items = vec![vec![1u8; 64], script_a.to_bytes(), cb_a.serialize()];
+        let witness = Witness::from_slice(&items);
+        assert_eq!(mux_spend_commitment_check(&secp, &spk, &witness), Some(true));
+
+        let mut with_annex = items;
+        with_annex.push(vec![bitcoin::taproot::TAPROOT_ANNEX_PREFIX, 1, 2]);
+        let witness = Witness::from_slice(&with_annex);
+        assert_eq!(mux_spend_commitment_check(&secp, &spk, &witness), Some(true));
+    }
+
+    #[test]
+    fn mux_check_rejects_script_the_control_block_does_not_commit_to() {
+        let secp = Secp256k1::verification_only();
+        let (spk, _, script_b, cb_a) = committed_leaf(&secp, crate::descriptor::mux::mux_leaf_version());
+        let witness = Witness::from_slice(&[vec![1u8; 64], script_b.to_bytes(), cb_a.serialize()]);
+        assert_eq!(mux_spend_commitment_check(&secp, &spk, &witness), Some(false));
+    }
+
+    #[test]
+    fn mux_check_ignores_one_item_witness_and_other_leaf_versions() {
+        let secp = Secp256k1::verification_only();
+        let (spk, _, _, cb_a) = committed_leaf(&secp, crate::descriptor::mux::mux_leaf_version());
+        let witness = Witness::from_slice(&[cb_a.serialize()]);
+        assert_eq!(mux_spend_commitment_check(&secp, &spk, &witness), None);
+
+        let (spk, script_a, _, cb_a) = committed_leaf(&secp, LeafVersion::TapScript);
+        let witness = Witness::from_slice(&[vec![1u8; 64], script_a.to_bytes(), cb_a.serialize()]);
+        assert_eq!(mux_spend_commitment_check(&secp, &spk, &witness), None);
+    }
+
+    #[test]
+    fn interpreter_check_covers_0xc2_commitment() {
+        let secp = Secp256k1::verification_only();
+        let (spk, script_a, script_b, cb_a) =
+            committed_leaf(&secp, crate::descriptor::mux::mux_leaf_version());
+
+        let mut psbt = psbt_with_utxo(spk);
+        psbt.inputs[0].final_script_witness =
+            Some(Witness::from_slice(&[vec![1u8; 64], script_a.to_bytes(), cb_a.serialize()]));
+        interpreter_check(&psbt, &secp).unwrap();
+
+        psbt.inputs[0].final_script_witness =
+            Some(Witness::from_slice(&[vec![1u8; 64], script_b.to_bytes(), cb_a.serialize()]));
+        let err = interpreter_check(&psbt, &secp).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::InputError(
+                InputError::Interpreter(interpreter::Error::ControlBlockVerificationError),
+                0
+            )
+        ));
+    }
+
+    #[test]
+    fn tap_witness_skips_entry_that_is_not_committed_to() {
+        let secp = Secp256k1::verification_only();
+        let ver = LeafVersion::TapScript;
+        let (spk, script_a, script_b, cb_a) = committed_leaf(&secp, ver);
+        // A control block of a tree with a single leaf has no branch, so its witness is smaller,
+        // but it does not commit to the output key of `spk`.
+        let alone = info(&secp, &[&script_b], ver);
+        let cb_bogus = alone.control_block(&(script_b.clone(), ver)).unwrap();
+
+        let mut psbt = psbt_with_utxo(spk.clone());
+        let sig = bitcoin::taproot::Signature::from_slice(&[1u8; 64]).unwrap();
+        for (script, hex) in [(&script_a, G2_X), (&script_b, G3_X)] {
+            psbt.inputs[0]
+                .tap_script_sigs
+                .insert((key(hex), TapLeafHash::from_script(script, ver)), sig);
+        }
+        psbt.inputs[0]
+            .tap_scripts
+            .insert(cb_bogus.clone(), (script_b.clone(), ver));
+        let sat = PsbtInputSatisfier::new(&psbt, 0);
+        // Only the uncommitted entry: nothing can be used.
+        assert!(matches!(
+            construct_tap_witness(&spk, &sat, false, &secp),
+            Err(InputError::CouldNotSatisfyTr)
+        ));
+
+        psbt.inputs[0]
+            .tap_scripts
+            .insert(cb_a.clone(), (script_a.clone(), ver));
+        let sat = PsbtInputSatisfier::new(&psbt, 0);
+        let wit = construct_tap_witness(&spk, &sat, false, &secp).unwrap();
+        assert_eq!(wit.last().unwrap(), &cb_a.serialize());
+        assert_eq!(wit[wit.len() - 2], script_a.to_bytes());
+    }
 }
 
 #[cfg(test)]
