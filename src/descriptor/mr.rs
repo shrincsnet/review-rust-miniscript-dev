@@ -507,6 +507,60 @@ impl fmt::Debug for MrKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, f) }
 }
 
+#[cfg(test)]
+mod per_key_size_tests {
+    use super::*;
+
+    const GENERATOR_X: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    fn hybrid_secp() -> MrKey {
+        MrKey::HybridSecp256k1(
+            ShrincsPk::from_slice(&[2u8; 48]).unwrap(),
+            P521Pk::from_bytes([3u8; 66]),
+            parse_secp256k1(GENERATOR_X).unwrap(),
+        )
+    }
+
+    fn plain_shrincs() -> MrKey { MrKey::Shrincs(ShrincsPk::from_slice(&[1u8; 48]).unwrap()) }
+
+    fn item(size: usize) -> usize { varint_len(size) + size }
+
+    #[test]
+    fn both_stateless_prefers_smaller_key() {
+        let leaf = MrLeaf::multi(1, vec![hybrid_secp(), plain_shrincs()]).unwrap();
+        let est = leaf.max_satisfaction_size_with(|_| Some(5777)).unwrap();
+        // Only the plain SHRINCS key (5778 bytes) is priced, the other key is an empty item.
+        assert_eq!(est, item(5778) + 1);
+        // The scalar estimator charges the larger hybrid key: 196 bytes too many.
+        assert_eq!(leaf.max_satisfaction_size(5777), est + 196);
+    }
+
+    #[test]
+    fn mixed_state_uses_per_key_size() {
+        let leaf = MrLeaf::multi(1, vec![hybrid_secp(), plain_shrincs()]).unwrap();
+        let est = leaf
+            .max_satisfaction_size_with(|key| match key {
+                MrKey::HybridSecp256k1(..) => Some(548),
+                _ => Some(5777),
+            })
+            .unwrap();
+        assert_eq!(est, item(64 + 132 + 548 + 1) + 1);
+    }
+
+    #[test]
+    fn only_signable_keys_are_priced() {
+        let leaf = MrLeaf::multi(1, vec![hybrid_secp(), plain_shrincs()]).unwrap();
+        let est = leaf
+            .max_satisfaction_size_with(|key| match key {
+                MrKey::Shrincs(..) => Some(5777),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(est, item(5778) + 1);
+        assert_eq!(leaf.max_satisfaction_size_with(|_| None), None);
+    }
+}
+
 /// A P2MR leaf: a single key or a `k`-of-`n` threshold over keys of one leaf version. See the
 /// [module documentation](self).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -594,6 +648,33 @@ impl MrLeaf {
         let k = self.k();
         // Keys which do not sign take an empty witness item, which is one byte.
         sizes[..k].iter().sum::<usize>() + (sizes.len() - k)
+    }
+
+    /// Like [`MrLeaf::max_satisfaction_size`], but with a size for each key.
+    ///
+    /// `shrincs_sig_size` returns `None` for a key that cannot sign, or the maximum size of the
+    /// SHRINCS signature of that key, without its sighash type byte. The `k` cheapest signable
+    /// keys are priced, the same ones [`MrLeaf::satisfy`] picks; every other key takes an empty
+    /// one-byte item. Returns `None` if fewer than `k` keys can sign.
+    pub fn max_satisfaction_size_with<F>(&self, shrincs_sig_size: F) -> Option<usize>
+    where
+        F: Fn(&MrKey) -> Option<usize>,
+    {
+        let mut sizes: Vec<usize> = self
+            .keys
+            .iter()
+            .filter_map(|key| {
+                let size = key.max_sig_size(shrincs_sig_size(key)?);
+                Some(varint_len(size) + size)
+            })
+            .collect();
+        let k = self.k();
+        if sizes.len() < k {
+            return None;
+        }
+        sizes.sort_unstable();
+        // Keys which do not sign take an empty witness item, which is one byte.
+        Some(sizes[..k].iter().sum::<usize>() + (self.keys.len() - k))
     }
 
     /// Encodes the leaf script.
