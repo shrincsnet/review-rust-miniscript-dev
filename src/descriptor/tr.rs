@@ -17,7 +17,7 @@ use super::mux::{MuxLeaf, SHRINCS_MAX_SIGNATURE_SIZE};
 use crate::descriptor::DefiniteDescriptorKey;
 use crate::expression::{self, FromTree};
 use crate::miniscript::satisfy::{Placeholder, Satisfaction, SchnorrSigType, Witness};
-use crate::miniscript::Miniscript;
+use crate::miniscript::{check_multipath_len, Miniscript};
 use crate::plan::AssetProvider;
 use crate::policy::semantic::Policy;
 use crate::policy::Liftable;
@@ -260,6 +260,16 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
     /// Create a new [`Tr`] descriptor from internal key and [`TapTree`]
     pub fn new(internal_key: Pk, tree: Option<TapTree<Pk>>) -> Result<Self, Error> {
         Tap::check_pk(&internal_key)?;
+        // All multipath keys in the descriptor must have the same number of paths.
+        let mut expected_paths = 0;
+        check_multipath_len(&mut expected_paths, &internal_key);
+        if let Some(ref t) = tree {
+            for (_, ms) in t.iter() {
+                if !ms.for_each_key(|pk| check_multipath_len(&mut expected_paths, pk)) {
+                    return Err(Error::MultipathDescLenMismatch);
+                }
+            }
+        }
         let nodes = tree.as_ref().map(|t| t.height()).unwrap_or(0);
 
         if nodes <= TAPROOT_CONTROL_MAX_NODE_COUNT {
