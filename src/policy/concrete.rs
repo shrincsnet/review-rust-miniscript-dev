@@ -90,6 +90,8 @@ pub enum PolicyError {
     HeightTimelockCombination,
     /// Duplicate Public Keys.
     DuplicatePubKeys,
+    /// An `or` fragment whose branches all have zero odds.
+    ZeroOdds,
 }
 
 /// Descriptor context for [`Policy`] compilation into a [`Descriptor`].
@@ -127,6 +129,9 @@ impl fmt::Display for PolicyError {
                 f.write_str("Cannot lift policies that have a heightlock and timelock combination")
             }
             PolicyError::DuplicatePubKeys => f.write_str("Policy contains duplicate keys"),
+            PolicyError::ZeroOdds => {
+                f.write_str("Policy 'or' fragment must have at least one branch with non-zero odds")
+            }
         }
     }
 }
@@ -143,7 +148,8 @@ impl error::Error for PolicyError {
             | InsufficientArgsforOr
             | EntailmentMaxTerminals
             | HeightTimelockCombination
-            | DuplicatePubKeys => None,
+            | DuplicatePubKeys
+            | ZeroOdds => None,
         }
     }
 }
@@ -253,6 +259,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
     #[cfg(feature = "compiler")]
     pub fn compile_tr(&self, unspendable_key: Option<Pk>) -> Result<Descriptor<Pk>, Error> {
         self.is_valid()?; // Check for validity
+        self.check_or_odds()?;
         match self.is_safe_nonmalleable() {
             (false, _) => Err(Error::from(CompilerError::TopLevelNonSafe)),
             (_, false) => Err(Error::from(CompilerError::ImpossibleNonMalleableCompilation)),
@@ -309,6 +316,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
         unspendable_key: Option<Pk>,
     ) -> Result<Descriptor<Pk>, Error> {
         self.is_valid()?; // Check for validity
+        self.check_or_odds()?;
         match self.is_safe_nonmalleable() {
             (false, _) => Err(Error::from(CompilerError::TopLevelNonSafe)),
             (_, false) => Err(Error::from(CompilerError::ImpossibleNonMalleableCompilation)),
@@ -356,6 +364,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
         desc_ctx: DescriptorCtx<Pk>,
     ) -> Result<Descriptor<Pk>, Error> {
         self.is_valid()?;
+        self.check_or_odds()?;
         match self.is_safe_nonmalleable() {
             (false, _) => Err(Error::from(CompilerError::TopLevelNonSafe)),
             (_, false) => Err(Error::from(CompilerError::ImpossibleNonMalleableCompilation)),
@@ -379,6 +388,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
     #[cfg(feature = "compiler")]
     pub fn compile<Ctx: ScriptContext>(&self) -> Result<Miniscript<Pk, Ctx>, CompilerError> {
         self.is_valid()?;
+        self.check_or_odds()?;
         match self.is_safe_nonmalleable() {
             (false, _) => Err(CompilerError::TopLevelNonSafe),
             (_, false) => Err(CompilerError::ImpossibleNonMalleableCompilation),
@@ -442,7 +452,10 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
         // store the variables
         let mut enum_len = tapleaf_prob_vec.len();
 
-        let mut ret: Vec<(f64, Arc<Self>)> = vec![];
+        // Sub-policies which can't be enumerated further, along with their probabilities. A
+        // retired sub-policy may be emitted again by a later expansion, in which case the
+        // probabilities are merged here.
+        let mut ret_prob_map = BTreeMap::<Arc<Self>, f64>::new();
 
         // Stopping condition: When NONE of the inputs can be further enumerated.
         'outer: loop {
@@ -480,7 +493,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
             // --- Sanity Checks ---
             if enum_len > MAX_COMPILATION_LEAVES || no_more_enum {
                 for (p, pol) in tapleaf_prob_vec.into_iter() {
-                    ret.push((p.0 .0, pol));
+                    *ret_prob_map.entry(pol).or_insert(0.0) += p.0 .0;
                 }
                 break 'outer;
             }
@@ -494,11 +507,17 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
             // OPTIMIZATION - Move marked nodes into final vector
             for (p, pol) in to_del {
                 assert!(tapleaf_prob_vec.remove(&(Reverse(OrdF64(p)), pol.clone())));
-                ret.push((p, pol.clone()));
+                pol_prob_map.remove(&pol);
+                *ret_prob_map.entry(pol).or_insert(0.0) += p;
             }
 
             // Append node if not previously exists, else update the respective probability
             for (p, policy) in curr_pol_replace_vec {
+                // The sub-policy was already retired as non-enumerable: merge into it.
+                if let Some(ret_prob) = ret_prob_map.get_mut(&policy) {
+                    *ret_prob += p;
+                    continue;
+                }
                 match pol_prob_map.get(&policy) {
                     Some(prev_prob) => {
                         assert!(tapleaf_prob_vec.remove(&(Reverse(*prev_prob), policy.clone())));
@@ -515,7 +534,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
             prev_len = enum_len;
         }
 
-        ret
+        ret_prob_map.into_iter().map(|(pol, p)| (p, pol)).collect()
     }
 }
 
@@ -639,6 +658,22 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
     fn check_num_tapleaves(&self) -> Result<(), Error> {
         if self.num_tap_leaves() > MAX_COMPILATION_LEAVES {
             return Err(errstr("Too many Tapleaves"));
+        }
+        Ok(())
+    }
+
+    /// Checks that no `or` fragment has odds that are all zero.
+    ///
+    /// Such a policy has no meaningful branch probabilities and would produce NaN
+    /// probabilities during compilation.
+    #[cfg(feature = "compiler")]
+    fn check_or_odds(&self) -> Result<(), PolicyError> {
+        for pol in self.pre_order_iter() {
+            if let Policy::Or(ref subs) = pol {
+                if subs.iter().all(|(odds, _)| *odds == 0) {
+                    return Err(PolicyError::ZeroOdds);
+                }
+            }
         }
         Ok(())
     }
