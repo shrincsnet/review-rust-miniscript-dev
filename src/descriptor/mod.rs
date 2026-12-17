@@ -288,6 +288,11 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
     /// checks whether the descriptor requires signatures on all spend paths and
     /// whether the script is malleable.
     ///
+    /// How much is checked depends on the kind of spend path. In a mixed `tr`
+    /// descriptor, only the ordinary Miniscript leaf gets the full Miniscript
+    /// analysis. A mux leaf gets a structural recheck instead. An `mr`
+    /// descriptor relies on the checks done when it was constructed.
+    ///
     /// In general, all the guarantees of miniscript hold only for safe scripts.
     /// The signer may not be able to find satisfactions even if one exists.
     pub fn sanity_check(&self) -> Result<(), Error> {
@@ -316,7 +321,7 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
     /// ```ignore
     /// for i in 0..transaction.input.len() {
     ///     assert_eq!(
-    ///         descriptor_for_input[i].max_weight_to_satisfy(),
+    ///         descriptor_for_input[i].max_weight_to_satisfy().unwrap(),
     ///         transaction.input[i].segwit_weight() - TxIn::default().segwit_weight()
     ///     );
     /// }
@@ -327,7 +332,7 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
     /// ```ignore
     /// for i in 0..transaction.input.len() {
     ///     assert_eq!(
-    ///         descriptor_for_input[i].max_weight_to_satisfy(),
+    ///         descriptor_for_input[i].max_weight_to_satisfy().unwrap(),
     ///         transaction.input[i].legacy_weight() - TxIn::default().legacy_weight()
     ///     );
     /// }
@@ -621,6 +626,9 @@ where
     type Output = Descriptor<Q>;
 
     /// Converts a descriptor using abstract keys to one using specific keys.
+    ///
+    /// Fixed SHRINCS keys inside mux leaves of a mixed `tr` descriptor are not
+    /// passed to the translator; they are carried over unchanged.
     fn translate_pk<T, E>(&self, t: &mut T) -> Result<Self::Output, TranslateErr<E>>
     where
         T: Translator<P, Q, E>,
@@ -639,6 +647,8 @@ where
 }
 
 impl<Pk: MiniscriptKey> ForEachKey<Pk> for Descriptor<Pk> {
+    /// Fixed SHRINCS keys inside mux leaves of a mixed `tr` descriptor are not
+    /// visited, because they are not of the generic key type `Pk`.
     fn for_each_key<'a, F: FnMut(&'a Pk) -> bool>(&'a self, pred: F) -> bool {
         match *self {
             Descriptor::Bare(ref bare) => bare.for_each_key(pred),
@@ -654,7 +664,7 @@ impl<Pk: MiniscriptKey> ForEachKey<Pk> for Descriptor<Pk> {
 
 impl Descriptor<DescriptorPublicKey> {
     /// Whether or not the descriptor has any wildcards
-    #[deprecated(note = "use has_wildcards instead")]
+    #[deprecated(note = "use has_wildcard instead")]
     pub fn is_deriveable(&self) -> bool { self.has_wildcard() }
 
     /// Whether or not the descriptor has any wildcards i.e. `/*`.
@@ -693,7 +703,10 @@ impl Descriptor<DescriptorPublicKey> {
 
     /// Convert all the public keys in the descriptor to [`bitcoin::PublicKey`] by deriving them or
     /// otherwise converting them. All [`bitcoin::secp256k1::XOnlyPublicKey`]s are converted to by adding a
-    /// default(0x02) y-coordinate.
+    /// 0x02 prefix byte before the existing key bytes.
+    ///
+    /// Fixed SHRINCS keys inside mux leaves of a mixed `tr` descriptor are not
+    /// converted; they stay in the resulting descriptor as they were.
     ///
     /// This is a shorthand for:
     ///
