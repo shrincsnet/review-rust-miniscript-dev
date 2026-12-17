@@ -655,6 +655,121 @@ mod tests {
     }
 
     #[test]
+    fn keys_without_threshold_do_not_parse() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        // `<K1> OP_CHECKSIG <K2> OP_CHECKSIGADD` with the threshold and OP_NUMEQUAL cut off.
+        let full = Leaf::from_str(&format!("multi_mux(1,{},{})", K1, K2))
+            .unwrap()
+            .encode()
+            .to_bytes();
+        assert!(Leaf::parse_script(Script::from_bytes(&full)).is_some());
+        let cut = &full[..full.len() - 2];
+        assert!(Leaf::parse_script(Script::from_bytes(cut)).is_none());
+    }
+
+    #[test]
+    fn multi_key_limit() {
+        let keys = |n: usize| -> Vec<MuxKey<XOnlyPublicKey>> {
+            (0..n)
+                .map(|i| {
+                    let mut b = [0u8; SHRINCS_PUBLIC_KEY_SIZE];
+                    b[0] = (i >> 8) as u8;
+                    b[1] = i as u8;
+                    MuxKey::Shrincs(ShrincsPk::from_bytes(b))
+                })
+                .collect()
+        };
+        let leaf = MuxLeaf::multi(1, keys(MUX_MAX_KEYS)).unwrap();
+        assert_eq!(leaf.keys().len(), 999);
+        assert_eq!(MuxLeaf::parse_script(&leaf.encode()), Some(leaf));
+        MuxLeaf::multi(1, keys(MUX_MAX_KEYS + 1)).unwrap_err();
+    }
+
+    #[test]
+    fn wrong_opcodes_do_not_parse() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        let parses = |bytes: &[u8]| Leaf::parse_script(Script::from_bytes(bytes)).is_some();
+
+        // `<K1> OP_CHECKSIGADD` alone is not pk_mux(K1).
+        let good = Leaf::from_str(&format!("pk_mux({})", K1)).unwrap().encode().to_bytes();
+        assert!(parses(&good));
+        let mut bad = good.clone();
+        *bad.last_mut().unwrap() = OP_CHECKSIGADD.to_u8();
+        assert!(!parses(&bad));
+
+        let good = Leaf::from_str(&format!("multi_mux(1,{},{})", K1, K2))
+            .unwrap()
+            .encode()
+            .to_bytes();
+        assert!(parses(&good));
+        // The first key must be followed by OP_CHECKSIG, not OP_CHECKSIGADD.
+        let mut bad = good.clone();
+        bad[34] = OP_CHECKSIGADD.to_u8();
+        assert!(!parses(&bad));
+        // Later keys must be followed by OP_CHECKSIGADD, not OP_CHECKSIG.
+        let mut bad = good.clone();
+        let at = bad.len() - 3;
+        assert_eq!(bad[at], OP_CHECKSIGADD.to_u8());
+        bad[at] = OP_CHECKSIG.to_u8();
+        assert!(!parses(&bad));
+    }
+
+    #[test]
+    fn finalizer_rejects_non_canonical_leaf() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        let secp = secp256k1::Secp256k1::verification_only();
+        let good = Leaf::from_str(&format!("pk_mux({})", K1)).unwrap().encode();
+        // The signature is stored under the hash of the canonical script, so only the script
+        // check stops a malformed script from being treated as pk_mux(K1).
+        let sig_leaf_hash = TapLeafHash::from_script(&good, mux_leaf_version());
+
+        let psbt_for = |script: ScriptBuf| -> Psbt {
+            let spend_info = taproot::TaprootBuilder::new()
+                .add_leaf_with_ver(0, script.clone(), mux_leaf_version())
+                .unwrap()
+                .finalize(&secp, xonly(NUMS))
+                .unwrap();
+            let control = spend_info
+                .control_block(&(script.clone(), mux_leaf_version()))
+                .unwrap();
+            let tx = Transaction {
+                version: bitcoin::transaction::Version::TWO,
+                lock_time: bitcoin::absolute::LockTime::ZERO,
+                input: vec![TxIn::default()],
+                output: vec![],
+            };
+            let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+            psbt.inputs[0].witness_utxo = Some(TxOut {
+                value: Amount::from_sat(1000),
+                script_pubkey: ScriptBuf::new_p2tr_tweaked(spend_info.output_key()),
+            });
+            psbt.inputs[0]
+                .tap_scripts
+                .insert(control, (script, mux_leaf_version()));
+            psbt.inputs[0].tap_script_sigs.insert(
+                (xonly(K1), sig_leaf_hash),
+                taproot::Signature {
+                    signature: secp256k1::schnorr::Signature::from_slice(&[1u8; 64]).unwrap(),
+                    sighash_type: bitcoin::sighash::TapSighashType::Default,
+                },
+            );
+            psbt
+        };
+
+        // Control: the canonical script finalizes.
+        let mut psbt = psbt_for(good.clone());
+        psbt.finalize_mut(&secp).unwrap();
+        assert!(psbt.inputs[0].final_script_witness.is_some());
+
+        // `<K1> OP_CHECKSIGADD` is never finalized into a witness.
+        let mut bytes = good.to_bytes();
+        *bytes.last_mut().unwrap() = OP_CHECKSIGADD.to_u8();
+        let mut psbt = psbt_for(ScriptBuf::from_bytes(bytes));
+        psbt.finalize_mut(&secp).unwrap_err();
+        assert!(psbt.inputs[0].final_script_witness.is_none());
+    }
+
+    #[test]
     fn descriptor_round_trip_and_spend_info() {
         let s = format!("tr({},{{pk({}),multi_mux(2,{},shrincs({}))}})", NUMS, K1, K2, shrincs(9));
         let desc = Descriptor::<XOnlyPublicKey>::from_str(&s).unwrap();
