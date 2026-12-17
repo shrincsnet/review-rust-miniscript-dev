@@ -291,6 +291,41 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
     /// In general, all the guarantees of miniscript hold only for safe scripts.
     /// The signer may not be able to find satisfactions even if one exists.
     pub fn sanity_check(&self) -> Result<(), Error> {
+        // Key-hash fragments are not covered by the per-fragment key checks, so
+        // verify the key formats of every key in the descriptor here.
+        match self.desc_type() {
+            DescriptorType::Wpkh
+            | DescriptorType::ShWpkh
+            | DescriptorType::Wsh
+            | DescriptorType::ShWsh
+            | DescriptorType::WshSortedMulti
+            | DescriptorType::ShWshSortedMulti => {
+                if !self.for_each_key(|k| !k.is_uncompressed() && !k.is_x_only_key()) {
+                    return Err(Error::Unexpected(String::from(
+                        "uncompressed or x-only keys are not allowed in segwit v0 scripts",
+                    )));
+                }
+            }
+            DescriptorType::Tr => {
+                if !self.for_each_key(|k| !k.is_uncompressed()) {
+                    return Err(Error::Unexpected(String::from(
+                        "uncompressed keys are not allowed in taproot scripts",
+                    )));
+                }
+            }
+            DescriptorType::Bare
+            | DescriptorType::Pkh
+            | DescriptorType::Sh
+            | DescriptorType::ShSortedMulti => {
+                if !self.for_each_key(|k| !k.is_x_only_key()) {
+                    return Err(Error::Unexpected(String::from(
+                        "x-only keys are not allowed in legacy scripts",
+                    )));
+                }
+            }
+            DescriptorType::Mr => {}
+        }
+
         match *self {
             Descriptor::Bare(ref bare) => bare.sanity_check(),
             Descriptor::Pkh(_) => Ok(()),
