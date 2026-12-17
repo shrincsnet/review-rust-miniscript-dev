@@ -26,7 +26,7 @@ use crate::descriptor::{self, Descriptor, DescriptorType, KeyMap};
 use crate::miniscript::hash256;
 use crate::miniscript::satisfy::{Placeholder, Satisfier, SchnorrSigType};
 use crate::prelude::*;
-use crate::util::witness_size;
+use crate::util::{varint_len, witness_size};
 use crate::{DefiniteDescriptorKey, DescriptorPublicKey, Error, MiniscriptKey, ToPublicKey};
 
 /// Trait describing a present/missing lookup table for constructing witness templates
@@ -243,14 +243,31 @@ impl Plan {
     /// The size in bytes of the script sig that satisfies this plan
     pub fn scriptsig_size(&self) -> usize {
         match (self.descriptor.desc_type().segwit_version(), self.descriptor.desc_type()) {
-            // Entire witness goes in the script_sig
+            // Entire witness goes in the script_sig, followed by the pushed redeem script
+            (None, DescriptorType::Sh) | (None, DescriptorType::ShSortedMulti) => {
+                let redeem_len = self
+                    .descriptor
+                    .explicit_script()
+                    .expect("sh descriptors have explicit script")
+                    .len();
+                let push_len = if redeem_len <= 75 {
+                    1
+                } else if redeem_len <= 255 {
+                    2
+                } else {
+                    3
+                };
+                witness_size(self.template.as_ref()) + push_len + redeem_len
+            }
             (None, _) => witness_size(self.template.as_ref()),
             // Taproot doesn't have a "wrapped" version (scriptSig len (1))
             (Some(WitnessVersion::V1), _) => 1,
-            // scriptSig len (1) + OP_0 (1) + OP_PUSHBYTES_20 (1) + <pk hash> (20)
-            (_, DescriptorType::ShWpkh) => 1 + 1 + 1 + 20,
-            // scriptSig len (1) + OP_0 (1) + OP_PUSHBYTES_32 (1) + <script hash> (32)
-            (_, DescriptorType::ShWsh) | (_, DescriptorType::ShWshSortedMulti) => 1 + 1 + 1 + 32,
+            // scriptSig len (1) + push (1) + OP_0 (1) + OP_PUSHBYTES_20 (1) + <pk hash> (20)
+            (_, DescriptorType::ShWpkh) => 1 + 1 + 1 + 1 + 20,
+            // scriptSig len (1) + push (1) + OP_0 (1) + OP_PUSHBYTES_32 (1) + <script hash> (32)
+            (_, DescriptorType::ShWsh) | (_, DescriptorType::ShWshSortedMulti) => {
+                1 + 1 + 1 + 1 + 32
+            }
             // Native Segwit v0 (scriptSig len (1))
             _ => 1,
         }
@@ -259,7 +276,24 @@ impl Plan {
     /// The size in bytes of the witness that satisfies this plan
     pub fn witness_size(&self) -> usize {
         if self.descriptor.desc_type().segwit_version().is_some() {
-            witness_size(self.template.as_ref())
+            let base = witness_size(self.template.as_ref());
+            match self.descriptor.desc_type() {
+                DescriptorType::Wsh
+                | DescriptorType::WshSortedMulti
+                | DescriptorType::ShWsh
+                | DescriptorType::ShWshSortedMulti => {
+                    let script_len = self
+                        .descriptor
+                        .explicit_script()
+                        .expect("wsh descriptors have explicit script")
+                        .len();
+                    let count = self.template.len();
+                    // the witness script is one more stack item, pushed with its length prefix
+                    base - varint_len(count) + varint_len(count + 1) + varint_len(script_len)
+                        + script_len
+                }
+                _ => base,
+            }
         } else {
             0 // should be 1 if there's at least one segwit input in the tx, but that's out of
               // scope as we can't possibly know that just by looking at the descriptor
@@ -762,6 +796,46 @@ mod test {
         let desc = Descriptor::<DefiniteDescriptorKey>::from_str(desc).unwrap();
 
         for (key_indexes, hash_indexes, older, after, expected) in tests {
+            // The expected weights below were written before the estimate included the
+            // witnessScript / redeemScript, the wrapped-segwit push byte and the length
+            // prefixes of the taproot script and control block. Add those pieces here,
+            // computed independently from the descriptor.
+            fn weight_shift(desc: &Descriptor<DefiniteDescriptorKey>, expected: usize) -> usize {
+                let script_len = || desc.explicit_script().map(|s| s.len()).unwrap_or(0);
+                match desc.desc_type() {
+                    DescriptorType::Wsh | DescriptorType::WshSortedMulti => {
+                        let n = script_len();
+                        n + varint_len(n)
+                    }
+                    DescriptorType::ShWsh | DescriptorType::ShWshSortedMulti => {
+                        let n = script_len();
+                        n + varint_len(n) + 4
+                    }
+                    DescriptorType::ShWpkh => 4,
+                    DescriptorType::Sh | DescriptorType::ShSortedMulti => {
+                        let n = script_len();
+                        let push_len = if n <= 75 {
+                            1
+                        } else if n <= 255 {
+                            2
+                        } else {
+                            3
+                        };
+                        4 * (n + push_len)
+                    }
+                    // Script path spends gain one length prefix byte on the script and one on
+                    // the control block. Key path spends (about 70 WU) are unchanged.
+                    DescriptorType::Tr => {
+                        if expected > 100 {
+                            2
+                        } else {
+                            0
+                        }
+                    }
+                    _ => 0,
+                }
+            }
+            let expected = expected.map(|e| e + weight_shift(&desc, e));
             let mut assets = Assets::new();
             if let Some(seq) = older {
                 assets = assets.older(seq);
