@@ -32,8 +32,11 @@ impl<Pk: MiniscriptKey> ItemSize for Placeholder<Pk> {
             | Placeholder::Hash160Preimage(_) => 33,
             Placeholder::PushOne => 2, // On legacy this should be 1 ?
             Placeholder::PushZero => 1,
-            Placeholder::TapScript(s) => s.len(),
-            Placeholder::TapControlBlock(cb) => cb.serialize().len(),
+            Placeholder::TapScript(s) => varint_len(s.len()) + s.len(),
+            Placeholder::TapControlBlock(cb) => {
+                let len = cb.serialize().len();
+                varint_len(len) + len
+            }
         }
     }
 }
@@ -45,6 +48,20 @@ impl ItemSize for Vec<u8> {
 // Helper function to calculate witness size
 pub(crate) fn witness_size<T: ItemSize>(wit: &[T]) -> usize {
     wit.iter().map(T::size).sum::<usize>() + varint_len(wit.len())
+}
+
+#[cfg(test)]
+mod item_size_tests {
+    use super::*;
+
+    #[test]
+    fn tap_script_size_includes_length_prefix() {
+        let short = Placeholder::<bitcoin::PublicKey>::TapScript(ScriptBuf::from(vec![0x51; 10]));
+        assert_eq!(short.size(), 1 + 10);
+
+        let long = Placeholder::<bitcoin::PublicKey>::TapScript(ScriptBuf::from(vec![0x51; 300]));
+        assert_eq!(long.size(), 3 + 300);
+    }
 }
 
 pub(crate) fn witness_to_scriptsig(witness: &[Vec<u8>]) -> ScriptBuf {
