@@ -526,13 +526,42 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext> Miniscript<Pk, Ctx> {
     pub fn substitute_raw_pkh(&self, pk_map: &BTreeMap<hash160::Hash, Pk>) -> Miniscript<Pk, Ctx> {
         let mut translated = vec![];
         for data in Arc::new(self.clone()).post_order_iter() {
-            let new_term = if let Terminal::RawPkH(ref p) = data.node.node {
-                match pk_map.get(p) {
+            let child_n = |n| Arc::clone(&translated[data.child_indices[n]]);
+
+            let new_term = match data.node.node {
+                Terminal::RawPkH(ref p) => match pk_map.get(p) {
                     Some(pk) => Terminal::PkH(pk.clone()),
                     None => Terminal::RawPkH(*p),
-                }
-            } else {
-                data.node.node.clone()
+                },
+                Terminal::PkK(ref p) => Terminal::PkK(p.clone()),
+                Terminal::PkH(ref p) => Terminal::PkH(p.clone()),
+                Terminal::After(n) => Terminal::After(n),
+                Terminal::Older(n) => Terminal::Older(n),
+                Terminal::Sha256(ref x) => Terminal::Sha256(x.clone()),
+                Terminal::Hash256(ref x) => Terminal::Hash256(x.clone()),
+                Terminal::Ripemd160(ref x) => Terminal::Ripemd160(x.clone()),
+                Terminal::Hash160(ref x) => Terminal::Hash160(x.clone()),
+                Terminal::True => Terminal::True,
+                Terminal::False => Terminal::False,
+                Terminal::Alt(..) => Terminal::Alt(child_n(0)),
+                Terminal::Swap(..) => Terminal::Swap(child_n(0)),
+                Terminal::Check(..) => Terminal::Check(child_n(0)),
+                Terminal::DupIf(..) => Terminal::DupIf(child_n(0)),
+                Terminal::Verify(..) => Terminal::Verify(child_n(0)),
+                Terminal::NonZero(..) => Terminal::NonZero(child_n(0)),
+                Terminal::ZeroNotEqual(..) => Terminal::ZeroNotEqual(child_n(0)),
+                Terminal::AndV(..) => Terminal::AndV(child_n(0), child_n(1)),
+                Terminal::AndB(..) => Terminal::AndB(child_n(0), child_n(1)),
+                Terminal::AndOr(..) => Terminal::AndOr(child_n(0), child_n(1), child_n(2)),
+                Terminal::OrB(..) => Terminal::OrB(child_n(0), child_n(1)),
+                Terminal::OrD(..) => Terminal::OrD(child_n(0), child_n(1)),
+                Terminal::OrC(..) => Terminal::OrC(child_n(0), child_n(1)),
+                Terminal::OrI(..) => Terminal::OrI(child_n(0), child_n(1)),
+                Terminal::Thresh(ref thresh) => Terminal::Thresh(
+                    thresh.map_from_post_order_iter(&data.child_indices, &translated),
+                ),
+                Terminal::Multi(ref thresh) => Terminal::Multi(thresh.clone()),
+                Terminal::MultiA(ref thresh) => Terminal::MultiA(thresh.clone()),
             };
 
             let new_ms = Miniscript::from_ast(new_term).expect("typeck");
@@ -726,6 +755,30 @@ mod tests {
 
     type Segwitv0Script = Miniscript<bitcoin::PublicKey, Segwitv0>;
     type Tapscript = Miniscript<bitcoin::secp256k1::XOnlyPublicKey, Tap>;
+
+    #[test]
+    fn substitute_raw_pkh_nested() {
+        let pks = pubkeys(2);
+        let hash = hash160::Hash::hash(&pks[1].to_bytes());
+
+        let with_raw = Segwitv0Script::from_str_ext(
+            &format!("and_v(v:pk({}),c:expr_raw_pkh({}))", pks[0], hash),
+            &ExtParams::allow_all(),
+        )
+        .unwrap();
+        let expected = Segwitv0Script::from_str_ext(
+            &format!("and_v(v:pk({}),c:pk_h({}))", pks[0], pks[1]),
+            &ExtParams::allow_all(),
+        )
+        .unwrap();
+
+        let mut map = BTreeMap::new();
+        map.insert(hash, pks[1]);
+        assert_eq!(with_raw.substitute_raw_pkh(&map), expected);
+
+        // Without a matching entry the script is unchanged.
+        assert_eq!(with_raw.substitute_raw_pkh(&BTreeMap::new()), with_raw);
+    }
 
     fn pubkeys(n: usize) -> Vec<bitcoin::PublicKey> {
         let mut ret = Vec::with_capacity(n);
