@@ -545,12 +545,55 @@ fn is_key_direct_child_of(
         }
 
         let definite_path_len = pk_derivation_path.len();
-        if derivation_path.as_ref() == &pk_derivation_path[..(definite_path_len - 1)] {
-            return true;
+        // A key with an empty derivation path has no parent path to compare against.
+        if let Some(parent_len) = definite_path_len.checked_sub(1) {
+            if derivation_path.as_ref() == &pk_derivation_path[..parent_len] {
+                return true;
+            }
         }
     }
 
     false
+}
+
+#[cfg(test)]
+mod empty_derivation_path_tests {
+    use core::str::FromStr;
+
+    use super::*;
+
+    const SINGLE_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    fn single_key() -> DefiniteDescriptorKey {
+        DescriptorPublicKey::from_str(SINGLE_KEY)
+            .unwrap()
+            .at_derivation_index(0)
+            .unwrap()
+    }
+
+    #[test]
+    fn empty_path_key_is_not_child_of_non_empty_path() {
+        let pk = single_key();
+        let path = bip32::DerivationPath::from_str("m/0").unwrap();
+        assert!(!is_key_direct_child_of(&pk, &path));
+    }
+
+    #[test]
+    fn empty_path_key_matches_empty_path() {
+        let pk = single_key();
+        assert!(is_key_direct_child_of(&pk, &bip32::DerivationPath::master()));
+    }
+
+    #[test]
+    fn assets_lookup_does_not_panic_on_empty_path_key() {
+        let pk = single_key();
+        let path = bip32::DerivationPath::from_str("m/0/1").unwrap();
+        let mut assets = Assets::new();
+        assets
+            .keys
+            .insert(((pk.master_fingerprint(), path), CanSign::default()));
+        assert!(!assets.has_ecdsa_key(&pk));
+    }
 }
 
 impl Assets {
