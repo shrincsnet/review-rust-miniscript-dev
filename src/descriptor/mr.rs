@@ -127,6 +127,10 @@ pub const P2MR_PQC_MAX_STACK_ELEMENT_SIZE: usize = 6000;
 pub const MR_MAX_KEYS: usize = 999;
 /// The maximum depth of a leaf in the script tree.
 pub const MR_MAX_DEPTH: usize = 128;
+/// The maximum weight of a standard transaction, in weight units.
+pub const MR_MAX_STANDARD_TX_WEIGHT: usize = 400_000;
+/// The maximum weight of a block, in weight units.
+pub const MR_MAX_BLOCK_WEIGHT: usize = 4_000_000;
 /// The PSBT proprietary key prefix of the P2MR input fields.
 ///
 /// Two subtypes are defined:
@@ -507,6 +511,46 @@ impl fmt::Debug for MrKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, f) }
 }
 
+#[cfg(test)]
+mod leaf_weight_tests {
+    use super::*;
+
+    const G_X: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    // The largest kind of PQC key, made distinct by `i`.
+    fn big_key(i: usize) -> MrKey {
+        let mut shrincs = [0u8; 48];
+        shrincs[0] = i as u8;
+        shrincs[1] = (i >> 8) as u8;
+        MrKey::HybridSecp256k1(
+            ShrincsPk::from_bytes(shrincs),
+            P521Pk::from_bytes([i as u8; 66]),
+            XOnlyPublicKey::from_str(G_X).unwrap(),
+        )
+    }
+
+    fn keys(n: usize) -> Vec<MrKey> { (0..n).map(big_key).collect() }
+
+    #[test]
+    fn standard_weight_boundary() {
+        let ok = MrLeaf::multi(65, keys(65)).unwrap();
+        assert!(ok.max_witness_weight() <= MR_MAX_STANDARD_TX_WEIGHT);
+        let too_heavy = MrLeaf { k: Some(66), keys: keys(66) };
+        assert!(too_heavy.max_witness_weight() > MR_MAX_STANDARD_TX_WEIGHT);
+        MrLeaf::multi(66, keys(66)).unwrap_err();
+    }
+
+    #[test]
+    fn block_weight_boundary() {
+        let under = MrLeaf { k: Some(652), keys: keys(652) };
+        assert!(under.max_witness_weight() <= MR_MAX_BLOCK_WEIGHT);
+        let over = MrLeaf { k: Some(653), keys: keys(653) };
+        assert!(over.max_witness_weight() > MR_MAX_BLOCK_WEIGHT);
+        MrLeaf::multi(652, keys(652)).unwrap_err();
+        MrLeaf::multi(653, keys(653)).unwrap_err();
+    }
+}
+
 /// A P2MR leaf: a single key or a `k`-of-`n` threshold over keys of one leaf version. See the
 /// [module documentation](self).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -523,7 +567,10 @@ impl MrLeaf {
     /// A `multi_mr(k,KEY_1,...,KEY_n)` leaf.
     ///
     /// Errors unless `1 <= k <= n <= MR_MAX_KEYS`, all keys are distinct and all keys are of the
-    /// same leaf version.
+    /// same leaf version. Also errors if the worst-case witness of the leaf (see
+    /// [`MrLeaf::max_witness_weight`]) is heavier than a standard transaction can be
+    /// ([`MR_MAX_STANDARD_TX_WEIGHT`]), which also rules out anything above the block weight
+    /// limit ([`MR_MAX_BLOCK_WEIGHT`]).
     pub fn multi(k: usize, keys: Vec<MrKey>) -> Result<Self, Error> {
         if k == 0 || k > keys.len() || keys.len() > MR_MAX_KEYS {
             return Err(Error::Unexpected(format!(
@@ -542,7 +589,29 @@ impl MrLeaf {
                 ));
             }
         }
-        Ok(MrLeaf { k: Some(k), keys })
+        let leaf = MrLeaf { k: Some(k), keys };
+        let weight = leaf.max_witness_weight();
+        if weight > MR_MAX_STANDARD_TX_WEIGHT {
+            return Err(Error::Unexpected(format!(
+                "multi_mr leaf may need a witness of {} weight units, above the limit of {}",
+                weight, MR_MAX_STANDARD_TX_WEIGHT
+            )));
+        }
+        Ok(leaf)
+    }
+
+    /// The worst-case weight in weight units of the witness spending this leaf: the signatures
+    /// (with stateless SHRINCS signatures, the largest kind), the leaf script and a control block
+    /// of a leaf at the root, each with their length prefixes, plus the stack item count.
+    pub fn max_witness_weight(&self) -> usize {
+        let script = self.script_size();
+        // A control block of the shortest kind is a single byte, with a one-byte length prefix.
+        let control = 2;
+        varint_len(self.max_satisfaction_witness_elements() + 2)
+            + self.max_satisfaction_size(SHRINCS_MAX_SIGNATURE_SIZE)
+            + varint_len(script)
+            + script
+            + control
     }
 
     /// The number of signatures required.
