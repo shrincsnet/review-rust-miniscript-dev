@@ -621,7 +621,10 @@ impl DescriptorPublicKey {
         }
     }
 
-    /// Whether or not the key has a wildcard
+    /// Whether or not any step in the key's derivation path(s) is hardened.
+    ///
+    /// This does not look at the wildcard: a key ending in a hardened wildcard (`/*h`) with no
+    /// hardened step before it returns `false`.
     pub fn has_hardened_step(&self) -> bool {
         let paths = match self {
             DescriptorPublicKey::Single(..) => &[],
@@ -656,6 +659,7 @@ impl DescriptorPublicKey {
     /// # Errors
     ///
     /// - If `index` is hardened.
+    /// - If the key's derivation path contains a hardened step.
     pub fn at_derivation_index(self, index: u32) -> Result<DefiniteDescriptorKey, ConversionError> {
         let definite = match self {
             DescriptorPublicKey::Single(_) => self,
@@ -683,8 +687,8 @@ impl DescriptorPublicKey {
             DescriptorPublicKey::MultiXPub(_) => return Err(ConversionError::MultiKey),
         };
 
-        Ok(DefiniteDescriptorKey::new(definite)
-            .expect("The key should not contain any wildcards at this point"))
+        // `new` returns `None` if the key still has a hardened step in its derivation path.
+        DefiniteDescriptorKey::new(definite).ok_or(ConversionError::HardenedChild)
     }
 
     /// Whether or not this key has multiple derivation paths.
