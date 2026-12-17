@@ -162,7 +162,9 @@ fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
 
 /// A 66-byte x-only P-521 public key: the big-endian X coordinate of a point of the curve.
 ///
-/// This crate treats the key as opaque bytes: it does not check that the point is on the curve.
+/// Parsing rejects values that are not below the P-521 field prime `2^521 - 1`, since those can
+/// never be a coordinate of a curve point. It does not check that the coordinate has a point on
+/// the curve.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct P521Pk([u8; P521_PUBLIC_KEY_SIZE]);
 
@@ -170,11 +172,18 @@ impl P521Pk {
     /// Wraps a serialized x-only P-521 public key.
     pub const fn from_bytes(bytes: [u8; P521_PUBLIC_KEY_SIZE]) -> Self { P521Pk(bytes) }
 
-    /// Parses a key from a slice of exactly 66 bytes.
+    /// Parses a key from a slice of exactly 66 bytes. Returns `None` if the value is not below the
+    /// P-521 field prime.
     pub fn from_slice(bytes: &[u8]) -> Option<Self> {
         <[u8; P521_PUBLIC_KEY_SIZE]>::try_from(bytes)
             .ok()
+            .filter(Self::is_below_field_prime)
             .map(P521Pk)
+    }
+
+    // The field prime is 2^521 - 1, which is `01 ff ... ff` in 66 big-endian bytes.
+    fn is_below_field_prime(bytes: &[u8; P521_PUBLIC_KEY_SIZE]) -> bool {
+        bytes[0] == 0 || (bytes[0] == 1 && bytes[1..].iter().any(|b| *b != 0xff))
     }
 
     /// The serialized public key.
@@ -202,8 +211,57 @@ impl FromStr for P521Pk {
 
     fn from_str(s: &str) -> Result<Self, Error> {
         parse_hex(s)
+            .filter(P521Pk::is_below_field_prime)
             .map(P521Pk)
             .ok_or_else(|| Error::Unexpected(format!("invalid P-521 public key `{}`", s)))
+    }
+}
+
+#[cfg(test)]
+mod p521_range_tests {
+    use super::*;
+
+    fn hex(bytes: &[u8; P521_PUBLIC_KEY_SIZE]) -> String {
+        bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    #[test]
+    fn rejects_coordinates_at_or_above_the_field_prime() {
+        // p = 2^521 - 1
+        let mut p = [0xffu8; P521_PUBLIC_KEY_SIZE];
+        p[0] = 0x01;
+        assert!(P521Pk::from_slice(&p).is_none());
+        assert!(P521Pk::from_str(&hex(&p)).is_err());
+
+        let mut above = [0u8; P521_PUBLIC_KEY_SIZE];
+        above[0] = 0x02;
+        assert!(P521Pk::from_slice(&above).is_none());
+        assert!(P521Pk::from_str(&hex(&above)).is_err());
+
+        let all_ff = [0xffu8; P521_PUBLIC_KEY_SIZE];
+        assert!(P521Pk::from_slice(&all_ff).is_none());
+        assert!(P521Pk::from_str(&hex(&all_ff)).is_err());
+    }
+
+    #[test]
+    fn accepts_coordinates_below_the_field_prime() {
+        let mut below = [0xffu8; P521_PUBLIC_KEY_SIZE];
+        below[0] = 0x01;
+        below[P521_PUBLIC_KEY_SIZE - 1] = 0xfe;
+        let key = P521Pk::from_slice(&below).unwrap();
+        assert_eq!(P521Pk::from_str(&hex(&below)).unwrap(), key);
+        assert_eq!(key.to_string(), hex(&below));
+
+        let mut small = [0x08u8; P521_PUBLIC_KEY_SIZE];
+        small[0] = 0;
+        assert!(P521Pk::from_slice(&small).is_some());
+        assert!(P521Pk::from_str(&hex(&small)).is_ok());
+    }
+
+    #[test]
+    fn rejects_wrong_lengths() {
+        assert!(P521Pk::from_slice(&[0u8; 65]).is_none());
+        assert!(P521Pk::from_slice(&[0u8; 67]).is_none());
     }
 }
 
