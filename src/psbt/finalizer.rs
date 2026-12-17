@@ -421,10 +421,49 @@ fn mr_spend_commitment_check(spk: &Script, witness: &Witness) -> Option<bool> {
         return Some(false);
     }
     let script = Script::from_bytes(items[items.len() - 2]);
+    let control_block = items[items.len() - 1];
     Some(
-        crate::descriptor::mr::verify_p2mr_commitment(spk, script, items[items.len() - 1])
-            .is_some(),
+        crate::descriptor::mr::verify_p2mr_commitment(spk, script, control_block).is_some()
+            || verify_mr_merkle_commitment(spk, script, control_block),
     )
+}
+
+// Generic P2MR Merkle commitment check, as done by consensus: the leaf version is any even value
+// (`first & 0xfe`), the control block parity bit must be set, the branch may hold 0 to 128 nodes,
+// and the computed root must equal the 32 bytes of the witness program.
+fn verify_mr_merkle_commitment(spk: &Script, script: &Script, control_block: &[u8]) -> bool {
+    use bitcoin::hashes::{sha256, Hash as _, HashEngine as _};
+
+    let (first, branch) = match control_block.split_first() {
+        Some(parts) => parts,
+        None => return false,
+    };
+    if *first & 1 != 1
+        || branch.len() % 32 != 0
+        || branch.len() / 32 > crate::descriptor::mr::MR_MAX_DEPTH
+    {
+        return false;
+    }
+    let version = match LeafVersion::from_consensus(*first & 0xfe) {
+        Ok(version) => version,
+        Err(_) => return false,
+    };
+    let mut node = bitcoin::taproot::TapLeafHash::from_script(script, version).to_byte_array();
+    let tag = sha256::Hash::hash(b"TapBranch");
+    for sibling in branch.chunks_exact(32) {
+        let mut engine = sha256::Hash::engine();
+        engine.input(tag.as_byte_array());
+        engine.input(tag.as_byte_array());
+        if node.as_slice() <= sibling {
+            engine.input(&node);
+            engine.input(sibling);
+        } else {
+            engine.input(sibling);
+            engine.input(&node);
+        }
+        node = sha256::Hash::from_engine(engine).to_byte_array();
+    }
+    spk.as_bytes().get(2..) == Some(&node[..])
 }
 
 fn interpreter_inp_check<C: secp256k1::Verification, T: Borrow<TxOut>>(
@@ -621,6 +660,79 @@ mod tests {
 
         let expected = Psbt::deserialize(&Vec::<u8>::from_hex("70736274ff01009a020000000258e87a21b56daf0c23be8e7070456c336f7cbaa5c8757924f545887bb2abdd750000000000ffffffff838d0427d0ec650a68aa46bb0b098aea4422c071b2ca78352a077959d07cea1d0100000000ffffffff0270aaf00800000000160014d85c2b71d0060b09c9886aeb815e50991dda124d00e1f5050000000016001400aea9a2e5f0f876a588df5546e8742d1d87008f00000000000100bb0200000001aad73931018bd25f84ae400b68848be09db706eac2ac18298babee71ab656f8b0000000048473044022058f6fc7c6a33e1b31548d481c826c015bd30135aad42cd67790dab66d2ad243b02204a1ced2604c6735b6393e5b41691dd78b00f0c5942fb9f751856faa938157dba01feffffff0280f0fa020000000017a9140fb9463421696b82c833af241c78c17ddbde493487d0f20a270100000017a91429ca74f8a08f81999428185c97b5d852e4063f6187650000000107da00473044022074018ad4180097b873323c0015720b3684cc8123891048e7dbcd9b55ad679c99022073d369b740e3eb53dcefa33823c8070514ca55a7dd9544f157c167913261118c01483045022100f61038b308dc1da865a34852746f015772934208c6d24454393cd99bdf2217770220056e675a675a6d0a02b85b14e5e29074d8a25a9b5760bea2816f661910a006ea01475221029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f2102dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d752ae0001012000c2eb0b0000000017a914b7f5faf40e3d40a5a459b1db3535f2b72fa921e8870107232200208c2353173743b595dfb4a07b72ba8e42e3797da74e87fe7d9d7497e3b20289030108da0400473044022062eb7a556107a7c73f45ac4ab5a1dddf6f7075fb1275969a7f383efff784bcb202200c05dbb7470dbf2f08557dd356c7325c1ed30913e996cd3840945db12228da5f01473044022065f45ba5998b59a27ffe1a7bed016af1f1f90d54b3aa8f7450aa5f56a25103bd02207f724703ad1edb96680b284b56d4ffcb88f7fb759eabbe08aa30f29b851383d20147522103089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc21023add904f3d6dcf59ddb906b0dee23529b7ffb9ed50e5e86151926860221f0e7352ae00220203a9a4c37f5996d3aa25dbac6b570af0650394492942460b354753ed9eeca5877110d90c6a4f000000800000008004000080002202027f6399757d2eff55a136ad02c684b1838b6556e5f1b6b34282a94b6b5005109610d90c6a4f00000080000000800500008000").unwrap()).unwrap();
         assert_eq!(psbt, expected);
+    }
+
+    #[test]
+    fn mr_commitment_accepts_depth_zero_and_other_leaf_versions() {
+        for version in [0xc0u8, 0xc2, 0xc4, 0xc6, 0xfe] {
+            let (spk, witness) = depth_zero_mr_spend(version, &[0x51]);
+            assert_eq!(mr_spend_commitment_check(&spk, &witness), Some(true), "{:#x}", version);
+        }
+    }
+
+    #[test]
+    fn mr_commitment_rejects_mismatches() {
+        let (spk, _) = depth_zero_mr_spend(0xc0, &[0x51]);
+        // A different script.
+        let witness = Witness::from_slice(&[vec![0x52], vec![0xc1]]);
+        assert_eq!(mr_spend_commitment_check(&spk, &witness), Some(false));
+        // Parity bit not set.
+        let witness = Witness::from_slice(&[vec![0x51], vec![0xc0]]);
+        assert_eq!(mr_spend_commitment_check(&spk, &witness), Some(false));
+        // Branch deeper than 128 nodes.
+        let mut control_block = vec![0xc1];
+        control_block.extend_from_slice(&[0u8; 32 * 129]);
+        let witness = Witness::from_slice(&[vec![0x51], control_block]);
+        assert_eq!(mr_spend_commitment_check(&spk, &witness), Some(false));
+    }
+
+    // A P2MR output whose tree is the single leaf `script`, and the witness spending it.
+    fn depth_zero_mr_spend(version: u8, script: &[u8]) -> (ScriptBuf, Witness) {
+        use bitcoin::hashes::Hash as _;
+        let leaf = bitcoin::taproot::TapLeafHash::from_script(
+            Script::from_bytes(script),
+            LeafVersion::from_consensus(version).unwrap(),
+        );
+        let mut spk = vec![0x52, 0x20];
+        spk.extend_from_slice(&leaf.to_byte_array());
+        let witness = Witness::from_slice(&[script.to_vec(), vec![version | 1]]);
+        (ScriptBuf::from_bytes(spk), witness)
+    }
+
+    fn push_data1_p521(script: &mut Vec<u8>, byte: u8) {
+        script.push(0x4c);
+        script.push(66);
+        script.extend_from_slice(&[byte; 66]);
+    }
+
+    #[test]
+    fn mr_leaf_parse_script_accepts_non_minimal_pushes() {
+        use crate::descriptor::mr::{MrKey, MrLeaf, MrLeafVersion, P521Pk};
+
+        let k1 = MrKey::P521(P521Pk::from_bytes([1u8; 66]));
+        let k2 = MrKey::P521(P521Pk::from_bytes([2u8; 66]));
+
+        // A key pushed with OP_PUSHDATA1.
+        let mut single = vec![];
+        push_data1_p521(&mut single, 1);
+        single.push(0xac);
+        let parsed = MrLeaf::parse_script(Script::from_bytes(&single), MrLeafVersion::Ecc)
+            .expect("non-minimal key push is consensus valid");
+        assert!(parsed == MrLeaf::single(k1));
+
+        let expected = MrLeaf::multi(2, vec![k1, k2]).unwrap();
+        for threshold in [vec![0x02, 0x02, 0x00], vec![0x01, 0x02], vec![0x52]] {
+            let mut multi = vec![];
+            push_data1_p521(&mut multi, 1);
+            multi.push(0xac);
+            push_data1_p521(&mut multi, 2);
+            multi.push(0xba);
+            multi.extend_from_slice(&threshold);
+            multi.push(0x9c);
+            let parsed = MrLeaf::parse_script(Script::from_bytes(&multi), MrLeafVersion::Ecc)
+                .expect("non-minimal threshold push is consensus valid");
+            assert!(parsed == expected);
+        }
     }
 
     #[test]
