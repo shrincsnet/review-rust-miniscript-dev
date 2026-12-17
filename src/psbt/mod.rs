@@ -539,6 +539,9 @@ pub trait PsbtExt {
 
     /// Update PSBT input with a descriptor and check consistency of `*_utxo` fields.
     ///
+    /// The full method name is `update_input_with_descriptor`; the [`Psbt`] type has no
+    /// method named `update_with_descriptor`.
+    ///
     /// This is the checked version of [`update_with_descriptor_unchecked`]. It checks that the
     /// `witness_utxo` and `non_witness_utxo` are sane and have a `script_pubkey` that matches the
     /// descriptor. In particular, it makes sure pre-segwit descriptors always have `non_witness_utxo`
