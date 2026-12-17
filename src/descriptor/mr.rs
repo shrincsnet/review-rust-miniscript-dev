@@ -507,6 +507,38 @@ impl fmt::Debug for MrKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, f) }
 }
 
+#[cfg(test)]
+mod empty_sig_tests {
+    use super::*;
+
+    struct MrSigs(Vec<(MrKey, Vec<u8>)>);
+
+    impl Satisfier<XOnlyPublicKey> for MrSigs {
+        fn lookup_mr_sig(&self, key: &MrKey, _: &TapLeafHash) -> Option<Vec<u8>> {
+            self.0.iter().find(|(k, _)| k == key).map(|(_, s)| s.clone())
+        }
+    }
+
+    #[test]
+    fn empty_mr_sig_is_ignored() {
+        let k1 = MrKey::Shrincs(ShrincsPk::from_bytes([1; 48]));
+        let k2 = MrKey::Shrincs(ShrincsPk::from_bytes([2; 48]));
+        let leaf = MrLeaf::multi(1, vec![k1, k2]).unwrap();
+
+        // An empty signature next to a real one: the real one is used.
+        let real = vec![7u8; 549];
+        let sigs = MrSigs(vec![(k1, vec![]), (k2, real.clone())]);
+        assert_eq!(
+            leaf.satisfy::<XOnlyPublicKey, _>(&sigs),
+            Some(vec![real, vec![]])
+        );
+
+        // Only an empty signature: not satisfiable.
+        let sigs = MrSigs(vec![(k1, vec![])]);
+        assert_eq!(leaf.satisfy::<XOnlyPublicKey, _>(&sigs), None);
+    }
+}
+
 /// A P2MR leaf: a single key or a `k`-of-`n` threshold over keys of one leaf version. See the
 /// [module documentation](self).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -637,7 +669,12 @@ impl MrLeaf {
         let mut available: Vec<(usize, usize)> = sigs
             .iter()
             .enumerate()
-            .filter_map(|(i, sig)| sig.as_ref().map(|sig| (sig.len(), i)))
+            .filter_map(|(i, sig)| {
+                // An empty signature is not a signature: never let it take a real one's place.
+                sig.as_ref()
+                    .filter(|sig| !sig.is_empty())
+                    .map(|sig| (sig.len(), i))
+            })
             .collect();
         if available.len() < MrLeaf::k(self) {
             return None;
