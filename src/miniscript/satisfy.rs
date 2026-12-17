@@ -719,16 +719,26 @@ impl<Pk: MiniscriptKey + ToPublicKey> Placeholder<Pk> {
                     Some(pk.to_public_key().to_bytes())
                 }
             }
-            Placeholder::PubkeyHash(pkh, size) => sat
-                .lookup_raw_pkh_pk(pkh)
-                .map(|p| p.to_public_key())
-                .or(sat.lookup_raw_pkh_ecdsa_sig(pkh).map(|(p, _)| p))
-                .map(|pk| {
-                    let pk = pk.to_bytes();
-                    // We have to add a 1-byte OP_PUSH
-                    debug_assert!(1 + pk.len() == *size);
-                    pk
-                }),
+            Placeholder::PubkeyHash(pkh, size) => {
+                if *size == 33 {
+                    // Taproot: a 1-byte push followed by a 32-byte x-only key
+                    sat.lookup_raw_pkh_x_only_pk(pkh).map(|pk| {
+                        let pk = pk.serialize().to_vec();
+                        debug_assert!(1 + pk.len() == *size);
+                        pk
+                    })
+                } else {
+                    sat.lookup_raw_pkh_pk(pkh)
+                        .map(|p| p.to_public_key())
+                        .or(sat.lookup_raw_pkh_ecdsa_sig(pkh).map(|(p, _)| p))
+                        .map(|pk| {
+                            let pk = pk.to_bytes();
+                            // We have to add a 1-byte OP_PUSH
+                            debug_assert!(1 + pk.len() == *size);
+                            pk
+                        })
+                }
+            }
             Placeholder::Hash256Preimage(h) => sat.lookup_hash256(h).map(|p| p.to_vec()),
             Placeholder::Sha256Preimage(h) => sat.lookup_sha256(h).map(|p| p.to_vec()),
             Placeholder::Hash160Preimage(h) => sat.lookup_hash160(h).map(|p| p.to_vec()),
@@ -763,6 +773,48 @@ impl<Pk: MiniscriptKey + ToPublicKey> Placeholder<Pk> {
             Placeholder::TapScript(s) => Some(s.to_bytes()),
             Placeholder::TapControlBlock(cb) => Some(cb.serialize()),
         }
+    }
+}
+
+#[cfg(test)]
+mod placeholder_pkh_tests {
+    use core::str::FromStr;
+
+    use bitcoin::hashes::Hash;
+
+    use super::*;
+
+    const X_ONLY_HEX: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    struct XOnlyLookup(XOnlyPublicKey);
+
+    impl Satisfier<bitcoin::PublicKey> for XOnlyLookup {
+        fn lookup_raw_pkh_x_only_pk(&self, _: &hash160::Hash) -> Option<XOnlyPublicKey> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn taproot_pubkey_hash_uses_x_only_lookup() {
+        let xonly = XOnlyPublicKey::from_str(X_ONLY_HEX).unwrap();
+        let pkh = hash160::Hash::all_zeros();
+        let placeholder = Placeholder::<bitcoin::PublicKey>::PubkeyHash(pkh, 33);
+        let got = placeholder.satisfy_self(&XOnlyLookup(xonly));
+        assert_eq!(got, Some(xonly.serialize().to_vec()));
+    }
+
+    #[test]
+    fn taproot_pubkey_hash_missing_key_returns_none() {
+        let pkh = hash160::Hash::all_zeros();
+        let placeholder = Placeholder::<bitcoin::PublicKey>::PubkeyHash(pkh, 33);
+        assert_eq!(placeholder.satisfy_self(&()), None);
+    }
+
+    #[test]
+    fn ecdsa_pubkey_hash_missing_key_returns_none() {
+        let pkh = hash160::Hash::all_zeros();
+        let placeholder = Placeholder::<bitcoin::PublicKey>::PubkeyHash(pkh, 34);
+        assert_eq!(placeholder.satisfy_self(&()), None);
     }
 }
 
