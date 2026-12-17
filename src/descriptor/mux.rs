@@ -314,8 +314,11 @@ impl<Pk: MiniscriptKey> MuxLeaf<Pk> {
         }
     }
 
-    /// The number of witness stack elements consumed by the script: one per key.
-    pub fn max_satisfaction_witness_elements(&self) -> usize { self.keys.len() }
+    /// The maximum number of witness stack elements needed to satisfy the leaf: one per key,
+    /// plus one for the leaf script itself. This matches
+    /// [`Miniscript::max_satisfaction_witness_elements`](crate::Miniscript::max_satisfaction_witness_elements),
+    /// which also counts the script. The control block is not included.
+    pub fn max_satisfaction_witness_elements(&self) -> usize { self.keys.len() + 1 }
 
     /// The maximum size in bytes of the witness items satisfying the script, including their
     /// length prefixes, assuming SHRINCS signatures (with their optional sighash type byte) are
@@ -730,7 +733,8 @@ mod tests {
             K2
         ))
         .unwrap();
-        assert_eq!(leaf.max_satisfaction_witness_elements(), 3);
+        // Three signature items and the leaf script.
+        assert_eq!(leaf.max_satisfaction_witness_elements(), 4);
         assert_eq!(leaf.max_satisfaction_size(548), (3 + 548) + 66 + 1);
     }
 

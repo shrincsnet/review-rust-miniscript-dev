@@ -365,7 +365,12 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
     ///
     /// SHRINCS signatures in leaves of version `0xc2` are assumed to have their maximum size, that
     /// of a stateless signature with a sighash type byte. This overestimates the weight of a
-    /// stateful signature by up to 5 kWU: see [`Tr::max_weight_to_satisfy_with_shrincs_sig_size`].
+    /// stateful signature by roughly 5 kWU. For one signature in the same leaf and with the same
+    /// suffix, the stateless estimate exceeds the first stateful estimate by exactly 5,229 WU:
+    /// see [`Tr::max_weight_to_satisfy_with_shrincs_sig_size`].
+    ///
+    /// When the descriptor has a script tree, the result is the larger of the key-spend weight
+    /// and the weight of the heaviest satisfiable script leaf.
     ///
     /// # Errors
     /// When the descriptor is impossible to safisfy (ex: sh(OP_FALSE)).
@@ -382,16 +387,15 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
         &self,
         shrincs_sig_size: usize,
     ) -> Result<Weight, Error> {
-        let tree = match self.tap_tree() {
-            None => {
-                // key spend path
-                // item: varint(sig+sigHash) + <sig(64)+sigHash(1)>
-                let item_sig_size = 1 + 65;
-                // 1 stack item
-                let stack_varint_diff = varint_len(1) - varint_len(0);
+        // key spend path
+        // item: varint(sig+sigHash) + <sig(64)+sigHash(1)>
+        let item_sig_size = 1 + 65;
+        // 1 stack item
+        let stack_varint_diff = varint_len(1) - varint_len(0);
+        let key_spend = stack_varint_diff + item_sig_size;
 
-                return Ok(Weight::from_wu((stack_varint_diff + item_sig_size) as u64));
-            }
+        let tree = match self.tap_tree() {
+            None => return Ok(Weight::from_wu(key_spend as u64)),
             // script path spend..
             Some(tree) => tree,
         };
@@ -419,7 +423,8 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
                 )
             })
             .max()
-            .ok_or(Error::ImpossibleSatisfaction)?;
+            // The key spend path is always available, even if no leaf can be satisfied.
+            .map_or(key_spend, |leaf_wu| cmp::max(leaf_wu, key_spend));
 
         Ok(Weight::from_wu(wu as u64))
     }
@@ -438,15 +443,17 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
         note = "Use max_weight_to_satisfy instead. The method to count bytes was redesigned and the results will differ from max_weight_to_satisfy. For more details check rust-bitcoin/rust-miniscript#476."
     )]
     pub fn max_satisfaction_weight(&self) -> Result<usize, Error> {
+        // key spend path:
+        // scriptSigLen(4) + stackLen(1) + stack[Sig]Len(1) + stack[Sig](65)
+        let key_spend = 4 + 1 + 1 + 65;
         let tree = match self.tap_tree() {
-            // key spend path:
-            // scriptSigLen(4) + stackLen(1) + stack[Sig]Len(1) + stack[Sig](65)
-            None => return Ok(4 + 1 + 1 + 65),
+            None => return Ok(key_spend),
             // script path spend..
             Some(tree) => tree,
         };
 
-        tree.iter_leaves()
+        Ok(tree
+            .iter_leaves()
             .filter_map(|(depth, leaf)| {
                 let script_size = leaf.script_size();
                 let (max_sat_elems, max_sat_size) =
@@ -468,7 +475,8 @@ impl<Pk: MiniscriptKey> Tr<Pk> {
                 )
             })
             .max()
-            .ok_or(Error::ImpossibleSatisfaction)
+            // The key spend path is always available, even if no leaf can be satisfied.
+            .map_or(key_spend, |leaf_weight| cmp::max(leaf_weight, key_spend)))
     }
 }
 
@@ -597,6 +605,78 @@ impl Tr<DefiniteDescriptorKey> {
         P: AssetProvider<DefiniteDescriptorKey>,
     {
         best_tap_spend(self, provider, true /* allow_mall */)
+    }
+}
+
+#[cfg(test)]
+mod max_weight_tests {
+    use core::str::FromStr;
+
+    use bitcoin::XOnlyPublicKey;
+
+    use super::*;
+    use crate::descriptor::mux::SHRINCS_MIN_SIGNATURE_SIZE;
+
+    const K1: &str = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const NUMS: &str = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+
+    fn tr(s: &str) -> Tr<XOnlyPublicKey> { Tr::<XOnlyPublicKey>::from_str(s).unwrap() }
+
+    #[test]
+    fn key_spend_is_fallback_when_no_leaf_is_satisfiable() {
+        // The only leaf can never be satisfied, but the key path still can.
+        let desc = tr(&format!("tr({},and_v(v:pk({}),0))", NUMS, K1));
+        assert_eq!(desc.max_weight_to_satisfy().unwrap().to_wu(), 66);
+        #[allow(deprecated)]
+        let legacy = desc.max_satisfaction_weight().unwrap();
+        assert_eq!(legacy, 71);
+    }
+
+    #[test]
+    fn heavier_script_leaf_still_wins() {
+        let desc = tr(&format!("tr({},pk({}))", NUMS, K1));
+        assert!(desc.max_weight_to_satisfy().unwrap().to_wu() > 66);
+        #[allow(deprecated)]
+        let legacy = desc.max_satisfaction_weight().unwrap();
+        assert!(legacy > 71);
+    }
+
+    #[test]
+    fn multi_mux_with_251_keys_counts_the_script_element() {
+        let keys: Vec<String> = (0..251u32)
+            .map(|i| format!("shrincs({})", format!("{:02x}", i).repeat(48)))
+            .collect();
+        let leaf_str = format!("multi_mux(1,{})", keys.join(","));
+        let leaf = MuxLeaf::<XOnlyPublicKey>::from_str(&leaf_str).unwrap();
+        // 251 keys plus the leaf script.
+        assert_eq!(leaf.max_satisfaction_witness_elements(), 252);
+
+        let desc = tr(&format!("tr({},{})", NUMS, leaf_str));
+        let sig_size = SHRINCS_MAX_SIGNATURE_SIZE + 1;
+        let script_size = leaf.script_size();
+        // 252 elements plus the control block make 253, which needs a 3-byte count.
+        let stack_diff = varint_len(253) - varint_len(0);
+        assert_eq!(stack_diff, 2);
+        let expected = stack_diff
+            + leaf.max_satisfaction_size(sig_size)
+            + varint_len(script_size)
+            + script_size
+            + varint_len(33)
+            + 33;
+        assert_eq!(desc.max_weight_to_satisfy().unwrap().to_wu() as usize, expected);
+    }
+
+    #[test]
+    fn stateless_exceeds_first_stateful_by_5229_wu() {
+        let leaf = format!("pk_mux(shrincs({}))", "09".repeat(48));
+        let desc = tr(&format!("tr({},{})", NUMS, leaf));
+        let stateless = desc.max_weight_to_satisfy().unwrap().to_wu();
+        // Same one-byte sighash suffix on both estimates.
+        let stateful = desc
+            .max_weight_to_satisfy_with_shrincs_sig_size(SHRINCS_MIN_SIGNATURE_SIZE + 1)
+            .unwrap()
+            .to_wu();
+        assert_eq!(stateless - stateful, 5229);
     }
 }
 
