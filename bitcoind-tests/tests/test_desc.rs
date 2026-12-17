@@ -350,10 +350,10 @@ fn test_descs(cl: &Client, testdata: &TestData) {
     // Test 4: Force to spend with script spend. Unknown internal key and multiple script paths
     // Should select the one with minimum weight
     // X! -> Internal key unknown
-    // Leaf 1 -> pk(X1!) with X1 unknown
+    // Leaf 1 -> pk(X1) with X1 known (one signature, the smaller spend)
     // Leaf 2-> and_v(v:pk(X2),pk(X3)) X2 and X3 known
     let wit = test_desc_satisfy(cl, testdata, "tr(X!,{pk(X1),and_v(v:pk(X2),pk(X3))})").unwrap();
-    assert!(wit.len() == 3); // control block, script and one signatures
+    assert!(wit.len() == 3); // control block, script and one signature
 
     // Test 5: When everything is available, we should select the key spend path
     let wit = test_desc_satisfy(cl, testdata, "tr(X,{pk(X1),and_v(v:pk(X2),pk(X3!))})").unwrap();
