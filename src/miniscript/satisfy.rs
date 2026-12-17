@@ -1101,7 +1101,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Satisfaction<Placeholder<Pk>> {
         // then the threshold branch is impossible to satisfy
         // For example, the fragment thresh(2, hash, 0, 0, 0)
         // is has an impossible witness
-        if sats[sat_indices[thresh.k() - 1]].stack == Witness::Impossible {
+        if ret_stack[sat_indices[thresh.k() - 1]].stack == Witness::Impossible {
             Satisfaction {
                 stack: Witness::Impossible,
                 // If the witness is impossible, we don't care about the
@@ -1573,7 +1573,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Satisfaction<Placeholder<Pk>> {
                         let max_idx = sigs
                             .iter()
                             .enumerate()
-                            .max_by_key(|&(_, v)| v.len())
+                            .max_by_key(|&(_, v)| witness_size(v))
                             .unwrap()
                             .0;
                         sigs[max_idx] = vec![];
