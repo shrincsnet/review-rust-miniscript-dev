@@ -71,7 +71,10 @@ fn construct_tap_witness(
                     Some(leaf) => leaf,
                     None => continue, // try another script
                 };
-                let mut wit = match leaf.satisfy(sat) {
+                // Look signatures up under the hash of the script as committed to, which differs
+                // from the re-encoded leaf if the script uses non-minimal pushes.
+                let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(script, *ver);
+                let mut wit = match leaf.satisfy_with_leaf_hash(sat, &leaf_hash) {
                     Some(wit) => wit,
                     None => continue,
                 };
