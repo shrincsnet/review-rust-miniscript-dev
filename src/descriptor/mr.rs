@@ -62,7 +62,10 @@
 //!   [`Satisfier::lookup_mr_sig`]; for a PSBT they are read from proprietary input fields, see
 //!   [`PSBT_P2MR_PREFIX`].
 //! * A signature of the PQC leaf version always ends in a sighash type byte, which is not `0x00`.
-//! * The secp256k1 part of a key is checked to be a valid x-only key when it is parsed.
+//! * The secp256k1 part of a key is checked to be a valid x-only key when it is parsed. A script
+//!   with an off-curve secp256k1 key is therefore rejected by [`MrLeaf::parse_script`] even if
+//!   that key does not sign, which is stricter than the script rules; the finalizers and
+//!   verifiers that depend on it inherit this limit.
 //!
 //! # Experimental
 //!
