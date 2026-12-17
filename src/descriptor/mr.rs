@@ -142,6 +142,89 @@ pub const PSBT_P2MR_LEAF_SCRIPT_SUBTYPE: u8 = 0x00;
 /// The PSBT proprietary subtype of a P2MR signature. See [`PSBT_P2MR_PREFIX`].
 pub const PSBT_P2MR_SIG_SUBTYPE: u8 = 0x01;
 
+#[cfg(test)]
+mod witness_size_tests {
+    use bitcoin::consensus::encode::serialize;
+    use bitcoin::Witness;
+
+    use super::*;
+
+    // A `multi_mr(n, ...)` leaf of `n` distinct P-521 keys, all of which must sign.
+    fn leaf(n: usize) -> MrLeaf {
+        let keys: Vec<MrKey> = (0..n)
+            .map(|i| {
+                let mut bytes = [0u8; P521_PUBLIC_KEY_SIZE];
+                bytes[0] = (i >> 8) as u8;
+                bytes[1] = i as u8;
+                MrKey::P521(P521Pk::from_bytes(bytes))
+            })
+            .collect();
+        MrLeaf::multi(n, keys).unwrap()
+    }
+
+    // Returns the length of the serialized witness of a spend of the leaf at `depth`, and the
+    // length computed from the size helpers.
+    fn serialized_and_estimated(n: usize, depth: usize) -> (usize, usize) {
+        let leaf = leaf(n);
+        let script = leaf.encode();
+        assert_eq!(script.len(), leaf.script_size());
+
+        let control_block_size = 1 + 32 * depth;
+        let mut witness = Witness::new();
+        for key in leaf.keys() {
+            witness.push(vec![0u8; key.max_sig_size(0)]);
+        }
+        witness.push(script.as_bytes());
+        witness.push(vec![0u8; control_block_size]);
+        let serialized = serialize(&witness).len();
+
+        let script_size = leaf.script_size();
+        let estimated = varint_len(n + 2)
+            + leaf.max_satisfaction_size(0)
+            + varint_len(script_size)
+            + script_size
+            + varint_len(control_block_size)
+            + control_block_size;
+        (serialized, estimated)
+    }
+
+    #[test]
+    fn witness_size_matches_around_253_elements() {
+        for n in [250usize, 251, 252] {
+            let (serialized, estimated) = serialized_and_estimated(n, 2);
+            assert_eq!(serialized, estimated, "{} keys", n);
+        }
+        // 251 keys make 253 witness elements, where the count prefix is 3 bytes.
+        assert_eq!(varint_len(251 + 2), 3);
+        assert_eq!(varint_len(250 + 2), 1);
+    }
+
+    #[test]
+    fn witness_size_matches_for_varied_keys_and_depths() {
+        let cases: [(usize, usize); 8] = [
+            (3, 8),     // proof length prefix wider than the script's
+            (3, 128),
+            (4, 1),     // script length prefix wider than the proof's
+            (999, 1),   // script length prefix of 5 bytes
+            (999, 128),
+            (250, 0),
+            (251, 3),
+            (252, 128),
+        ];
+        for (n, depth) in cases {
+            let (serialized, estimated) = serialized_and_estimated(n, depth);
+            assert_eq!(serialized, estimated, "{} keys at depth {}", n, depth);
+        }
+
+        // The two length prefixes differ in width in some of the cases.
+        assert_eq!(varint_len(leaf(3).script_size()), 1);
+        assert_eq!(varint_len(1 + 32 * 8), 3);
+        assert_eq!(varint_len(leaf(4).script_size()), 3);
+        assert_eq!(varint_len(1 + 32), 1);
+        assert_eq!(varint_len(leaf(999).script_size()), 5);
+    }
+}
+
 fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {
