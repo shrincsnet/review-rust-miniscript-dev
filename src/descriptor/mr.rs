@@ -142,6 +142,24 @@ pub const PSBT_P2MR_LEAF_SCRIPT_SUBTYPE: u8 = 0x00;
 /// The PSBT proprietary subtype of a P2MR signature. See [`PSBT_P2MR_PREFIX`].
 pub const PSBT_P2MR_SIG_SUBTYPE: u8 = 0x01;
 
+// Decodes a script number the way consensus does for an operand of a numeric opcode, without
+// requiring a minimal encoding: little-endian sign-magnitude, at most 4 bytes.
+fn read_script_num(bytes: &[u8]) -> Option<i64> {
+    if bytes.len() > 4 {
+        return None;
+    }
+    let last = *bytes.last()?;
+    let mut value: i64 = 0;
+    for (i, b) in bytes.iter().enumerate() {
+        value |= (*b as i64) << (8 * i);
+    }
+    if last & 0x80 != 0 {
+        value &= !(0x80i64 << (8 * (bytes.len() - 1)));
+        value = -value;
+    }
+    Some(value)
+}
+
 fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {
@@ -658,7 +676,8 @@ impl MrLeaf {
     /// Parses a leaf script of the leaf version `version` which follows one of the two templates.
     /// Returns `None` for any other script.
     pub fn parse_script(script: &Script, version: MrLeafVersion) -> Option<Self> {
-        let mut instructions = script.instructions_minimal();
+        // Consensus accepts non-minimal pushes in a leaf script, so they are parsed too.
+        let mut instructions = script.instructions();
         let mut keys = Vec::new();
         loop {
             let key = match instructions.next()?.ok()? {
@@ -667,7 +686,7 @@ impl MrLeaf {
                         Some(key) => key,
                         // Not a key: this must be the threshold.
                         None => {
-                            let k = script::read_scriptint(bytes.as_bytes()).ok()?;
+                            let k = read_script_num(bytes.as_bytes())?;
                             return Self::parse_tail(k, keys, instructions);
                         }
                     }
