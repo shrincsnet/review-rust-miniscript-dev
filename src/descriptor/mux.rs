@@ -387,7 +387,18 @@ impl<Pk: MiniscriptKey + ToPublicKey> MuxLeaf<Pk> {
     /// block), using the signatures `satisfier` has for the leaf. If more than `k` signatures are
     /// available the smallest ones are used. Returns `None` if fewer than `k` are available.
     pub fn satisfy<S: Satisfier<Pk>>(&self, satisfier: &S) -> Option<Vec<Vec<u8>>> {
-        let leaf_hash = self.leaf_hash();
+        self.satisfy_with_leaf_hash(satisfier, &self.leaf_hash())
+    }
+
+    /// Like [`MuxLeaf::satisfy`], but looks signatures up under `leaf_hash`. Use this when the
+    /// script being spent is not byte-identical to [`MuxLeaf::encode`] (for example because it
+    /// uses non-minimal pushes), so that its real leaf hash differs from [`MuxLeaf::leaf_hash`].
+    pub fn satisfy_with_leaf_hash<S: Satisfier<Pk>>(
+        &self,
+        satisfier: &S,
+        leaf_hash: &TapLeafHash,
+    ) -> Option<Vec<Vec<u8>>> {
+        let leaf_hash = *leaf_hash;
         let mut sigs: Vec<Option<Vec<u8>>> = self
             .keys
             .iter()
@@ -425,8 +436,11 @@ impl<Pk: MiniscriptKey + ToPublicKey> MuxLeaf<Pk> {
 impl MuxLeaf<XOnlyPublicKey> {
     /// Parses a leaf script of version `0xc2` which follows one of the two templates with only
     /// SHRINCS and BIP 340 keys. Returns `None` for any other script.
+    ///
+    /// Pushes using `OP_PUSHDATA1`/`OP_PUSHDATA2` are accepted, since such scripts are valid under
+    /// consensus; [`MuxLeaf::encode`] still emits minimal pushes.
     pub fn parse_script(script: &Script) -> Option<Self> {
-        let mut instructions = script.instructions_minimal();
+        let mut instructions = script.instructions();
         let mut keys = Vec::new();
         loop {
             let key = match instructions.next()?.ok()? {
@@ -622,6 +636,67 @@ mod tests {
         let leaf = MuxLeaf::multi(17, keys).unwrap();
         assert_eq!(leaf.encode().len(), leaf.script_size());
         assert_eq!(MuxLeaf::parse_script(&leaf.encode()), Some(leaf));
+    }
+
+    #[test]
+    fn parse_non_minimal_pushes() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        let op_pushdata1 = 0x4cu8;
+        let op_pushdata2 = 0x4du8;
+        let schnorr = xonly(K1).serialize();
+
+        // A 33-byte flag-0x02 key pushed with OP_PUSHDATA1.
+        let mut bytes = vec![op_pushdata1, 33, MUX_FLAG_BIP340];
+        bytes.extend_from_slice(&schnorr);
+        bytes.push(OP_CHECKSIG.to_u8());
+        let leaf = Leaf::parse_script(Script::from_bytes(&bytes)).unwrap();
+        assert_eq!(leaf, Leaf::single(MuxKey::Schnorr(xonly(K1))));
+        // Encoding stays minimal, so the script differs from the one parsed.
+        assert_ne!(leaf.encode().to_bytes(), bytes);
+        assert_ne!(
+            leaf.leaf_hash(),
+            TapLeafHash::from_script(Script::from_bytes(&bytes), mux_leaf_version())
+        );
+
+        // A 49-byte flag-0x01 key pushed with OP_PUSHDATA1.
+        let mut bytes = vec![op_pushdata1, 49, MUX_FLAG_SHRINCS];
+        bytes.extend_from_slice(&[0xab; 48]);
+        bytes.push(OP_CHECKSIG.to_u8());
+        let leaf = Leaf::parse_script(Script::from_bytes(&bytes)).unwrap();
+        assert_eq!(leaf, Leaf::single(MuxKey::Shrincs(ShrincsPk([0xab; 48]))));
+        assert_eq!(leaf.encode().as_bytes()[0], 49);
+
+        // The same key pushed with OP_PUSHDATA2.
+        let mut bytes = vec![op_pushdata2, 49, 0, MUX_FLAG_SHRINCS];
+        bytes.extend_from_slice(&[0xab; 48]);
+        bytes.push(OP_CHECKSIG.to_u8());
+        assert_eq!(Leaf::parse_script(Script::from_bytes(&bytes)), Some(leaf));
+
+        // A multi_mux whose first key is pushed non-minimally.
+        let mut bytes = vec![op_pushdata1, 33, MUX_FLAG_BIP340];
+        bytes.extend_from_slice(&schnorr);
+        bytes.push(OP_CHECKSIG.to_u8());
+        bytes.extend_from_slice(&[49, MUX_FLAG_SHRINCS]);
+        bytes.extend_from_slice(&[0xcd; 48]);
+        bytes.push(OP_CHECKSIGADD.to_u8());
+        bytes.push(0x52); // OP_2
+        bytes.push(OP_NUMEQUAL.to_u8());
+        let leaf = Leaf::parse_script(Script::from_bytes(&bytes)).unwrap();
+        assert_eq!(
+            leaf,
+            Leaf::multi(
+                2,
+                vec![
+                    MuxKey::Schnorr(xonly(K1)),
+                    MuxKey::Shrincs(ShrincsPk([0xcd; 48]))
+                ]
+            )
+            .unwrap()
+        );
+
+        // A truncated push is still rejected.
+        let bytes = vec![op_pushdata1, 33, MUX_FLAG_BIP340, 0x01];
+        assert!(Leaf::parse_script(Script::from_bytes(&bytes)).is_none());
     }
 
     #[test]
