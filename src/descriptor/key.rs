@@ -209,6 +209,11 @@ impl DescriptorXKey<bip32::Xpriv> {
         &self,
         secp: &Secp256k1<C>,
     ) -> Result<DescriptorXKey<bip32::Xpub>, DescriptorKeyParseError> {
+        if self.wildcard == Wildcard::Hardened {
+            return Err(DescriptorKeyParseError(
+                "Can't make a public key from an extended private key with a hardened wildcard",
+            ));
+        }
         let unhardened = self
             .derivation_path
             .into_iter()
@@ -235,7 +240,7 @@ impl DescriptorXKey<bip32::Xpriv> {
                     .collect(),
             )),
             None => {
-                if hardened_path.is_empty() {
+                if hardened_path.is_empty() || self.xkey.depth != 0 {
                     None
                 } else {
                     Some((self.xkey.fingerprint(secp), hardened_path.into()))
@@ -541,7 +546,11 @@ impl DescriptorPublicKey {
                         SinglePubKey::FullKey(pk) => {
                             pk.write_into(&mut engine).expect("engines don't error")
                         }
-                        SinglePubKey::XOnly(x_only_pk) => engine.input(&x_only_pk.serialize()),
+                        SinglePubKey::XOnly(x_only_pk) => engine.input(
+                            &x_only_pk
+                                .public_key(bitcoin::secp256k1::Parity::Even)
+                                .serialize(),
+                        ),
                     };
                     bip32::Fingerprint::from(
                         &XKeyIdentifier::from_engine(engine)[..4]
@@ -973,6 +982,18 @@ impl<K: InnerXKey> DescriptorXKey<K> {
             ),
         };
 
+        if self.wildcard != Wildcard::None {
+            match path.as_ref().split_last() {
+                None => return None,
+                Some((last, _)) => {
+                    if (self.wildcard == Wildcard::Unhardened && last.is_hardened())
+                        || (self.wildcard == Wildcard::Hardened && last.is_normal())
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
         let path_excluding_wildcard = if self.wildcard != Wildcard::None && !path.is_empty() {
             path.into_iter()
                 .take(path.as_ref().len() - 1)
