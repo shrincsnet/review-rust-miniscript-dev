@@ -142,6 +142,58 @@ pub const PSBT_P2MR_LEAF_SCRIPT_SUBTYPE: u8 = 0x00;
 /// The PSBT proprietary subtype of a P2MR signature. See [`PSBT_P2MR_PREFIX`].
 pub const PSBT_P2MR_SIG_SUBTYPE: u8 = 0x01;
 
+#[cfg(test)]
+mod leaf_negative_tests {
+    use super::*;
+
+    fn shrincs_key(tag: u16) -> MrKey {
+        let mut bytes = [0u8; 48];
+        bytes[..2].copy_from_slice(&tag.to_be_bytes());
+        MrKey::Shrincs(ShrincsPk::from_bytes(bytes))
+    }
+
+    fn push(key: &MrKey) -> PushBytesBuf { PushBytesBuf::try_from(key.to_bytes()).expect("short") }
+
+    #[test]
+    fn parse_script_rejects_two_keys_without_threshold() {
+        let script = script::Builder::new()
+            .push_slice(push(&shrincs_key(1)))
+            .push_opcode(OP_CHECKSIG)
+            .push_slice(push(&shrincs_key(2)))
+            .push_opcode(OP_CHECKSIGADD)
+            .into_script();
+        assert!(MrLeaf::parse_script(&script, MrLeafVersion::Pqc).is_none());
+    }
+
+    #[test]
+    fn parse_script_rejects_trailing_opcode_after_numequal() {
+        let leaf = MrLeaf::multi(2, vec![shrincs_key(1), shrincs_key(2)]).unwrap();
+        let good = leaf.encode();
+        assert!(MrLeaf::parse_script(&good, MrLeafVersion::Pqc).unwrap() == leaf);
+
+        let mut bytes = good.to_bytes();
+        bytes.push(OP_CHECKSIG.to_u8());
+        assert!(MrLeaf::parse_script(Script::from_bytes(&bytes), MrLeafVersion::Pqc).is_none());
+    }
+
+    #[test]
+    fn one_key_multi_leaf_round_trips() {
+        let leaf = MrLeaf::multi(1, vec![shrincs_key(1)]).unwrap();
+        assert!(!leaf.is_single());
+        let parsed = MrLeaf::parse_script(&leaf.encode(), MrLeafVersion::Pqc).unwrap();
+        assert!(parsed == leaf);
+        assert!(!parsed.is_single());
+    }
+
+    #[test]
+    fn multi_enforces_the_key_count_limit() {
+        let keys = |n: usize| (0..n).map(|i| shrincs_key(i as u16)).collect::<Vec<_>>();
+        assert!(MrLeaf::multi(1, keys(MR_MAX_KEYS)).is_ok());
+        assert!(MrLeaf::multi(1, keys(MR_MAX_KEYS + 1)).is_err());
+        assert!(MrLeaf::multi(1, keys(1000)).is_err());
+    }
+}
+
 fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {

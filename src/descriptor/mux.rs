@@ -582,6 +582,47 @@ mod tests {
     fn xonly(s: &str) -> XOnlyPublicKey { XOnlyPublicKey::from_str(s).unwrap() }
 
     #[test]
+    fn shrincs_pk_rejects_wrong_lengths() {
+        assert!(ShrincsPk::from_slice(&[0u8; 47]).is_none());
+        assert!(ShrincsPk::from_slice(&[0u8; 48]).is_some());
+        assert!(ShrincsPk::from_slice(&[0u8; 49]).is_none());
+    }
+
+    #[test]
+    fn shrincs_with_two_keys_is_rejected() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        Leaf::from_str(&format!("pk_mux(shrincs({0},{0}))", shrincs(1))).unwrap_err();
+        Leaf::from_str(&format!("multi_mux(1,shrincs({0},{0}),{1})", shrincs(1), K1)).unwrap_err();
+    }
+
+    #[test]
+    fn one_key_multi_mux_is_valid() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        for key in [K1.to_string(), format!("shrincs({})", shrincs(3))] {
+            let s = format!("multi_mux(1,{})", key);
+            let leaf = Leaf::from_str(&s).unwrap();
+            assert_eq!(leaf.to_string(), s);
+            assert_eq!(leaf.k(), 1);
+            assert!(!leaf.is_single());
+            leaf.sanity_check().unwrap();
+            assert_eq!(Leaf::parse_script(&leaf.encode()), Some(leaf));
+        }
+    }
+
+    #[test]
+    fn pk_mux_sanity_check() {
+        type Leaf = MuxLeaf<XOnlyPublicKey>;
+        Leaf::from_str(&format!("pk_mux({})", K1)).unwrap().sanity_check().unwrap();
+        Leaf::from_str(&format!("pk_mux(shrincs({}))", shrincs(2)))
+            .unwrap()
+            .sanity_check()
+            .unwrap();
+        // A pk_mux leaf with two keys is not valid.
+        let bad = Leaf { k: None, keys: vec![MuxKey::Schnorr(xonly(K1)), MuxKey::Schnorr(xonly(K2))] };
+        bad.sanity_check().unwrap_err();
+    }
+
+    #[test]
     fn leaf_string_round_trip_and_script() {
         let s = format!("pk_mux(shrincs({}))", shrincs(0xab));
         let leaf = MuxLeaf::<XOnlyPublicKey>::from_str(&s).unwrap();
