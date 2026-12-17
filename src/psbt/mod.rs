@@ -406,11 +406,26 @@ fn sanity_check(psbt: &Psbt) -> Result<(), Error> {
     // Check well-formedness of input data
     for (index, input) in psbt.inputs.iter().enumerate() {
         // TODO: fix this after https://github.com/rust-bitcoin/rust-bitcoin/issues/838
+        // Taproot and P2MR inputs use Taproot sighash types (including Default), which have
+        // no ECDSA equivalent, so only convert the sighash type for other inputs.
+        let is_tap_like = input
+            .witness_utxo
+            .as_ref()
+            .or_else(|| {
+                input.non_witness_utxo.as_ref().and_then(|tx| {
+                    tx.output
+                        .get(psbt.unsigned_tx.input[index].previous_output.vout as usize)
+                })
+            })
+            .map_or(false, |utxo| {
+                utxo.script_pubkey.is_p2tr()
+                    || crate::descriptor::mr::is_p2mr(&utxo.script_pubkey)
+            });
         let target_ecdsa_sighash_ty = match input.sighash_type {
-            Some(psbt_hash_ty) => psbt_hash_ty
+            Some(psbt_hash_ty) if !is_tap_like => psbt_hash_ty
                 .ecdsa_hash_ty()
                 .map_err(|e| Error::InputError(InputError::NonStandardSighashType(e), index))?,
-            None => sighash::EcdsaSighashType::All,
+            _ => sighash::EcdsaSighashType::All,
         };
         for (key, ecdsa_sig) in &input.partial_sigs {
             let flag = sighash::EcdsaSighashType::from_standard(ecdsa_sig.sighash_type as u32)
@@ -437,6 +452,45 @@ fn sanity_check(psbt: &Psbt) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod sanity_check_sighash_tests {
+    use bitcoin::sighash::TapSighashType;
+    use bitcoin::{Amount, TxIn, TxOut};
+
+    use super::*;
+
+    fn psbt_with_spk(script_pubkey: ScriptBuf) -> Psbt {
+        let tx = bitcoin::Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![],
+        };
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        psbt.inputs[0].witness_utxo =
+            Some(TxOut { value: Amount::from_sat(1000), script_pubkey });
+        psbt.inputs[0].sighash_type = Some(TapSighashType::Default.into());
+        psbt
+    }
+
+    #[test]
+    fn taproot_input_accepts_default_sighash() {
+        let mut spk = vec![0x51, 0x20];
+        spk.extend_from_slice(&[0x02; 32]);
+        let psbt = psbt_with_spk(ScriptBuf::from_bytes(spk));
+        assert!(sanity_check(&psbt).is_ok());
+    }
+
+    #[test]
+    fn non_taproot_input_rejects_default_sighash() {
+        let psbt = psbt_with_spk(ScriptBuf::new());
+        assert!(matches!(
+            sanity_check(&psbt),
+            Err(Error::InputError(InputError::NonStandardSighashType(_), 0))
+        ));
+    }
 }
 
 /// Additional operations for miniscript descriptors for various psbt roles.
