@@ -930,7 +930,7 @@ where
         };
         let mut min_wit_len = None;
         for (_depth, ms) in desc.iter_scripts() {
-            let mut satisfaction = if allow_mall {
+            let mut satisfaction = if !allow_mall {
                 match ms.build_template(provider) {
                     s @ Satisfaction { stack: Witness::Stack(_), .. } => s,
                     _ => continue, // No witness for this script in tr descriptor, look for next one
