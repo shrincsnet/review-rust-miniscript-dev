@@ -186,6 +186,7 @@ pub fn lex(script: &'_ script::Script) -> Result<Vec<Token<'_>>, Error> {
             script::Instruction::Op(opcodes::all::OP_VERIFY) => {
                 match ret.last() {
                     Some(op @ &Token::Equal)
+                    | Some(op @ &Token::NumEqual)
                     | Some(op @ &Token::CheckSig)
                     | Some(op @ &Token::CheckMultiSig) => {
                         return Err(Error::NonMinimalVerify(format!("{:?}", op)))
@@ -284,4 +285,26 @@ pub fn lex(script: &'_ script::Script) -> Result<Vec<Token<'_>>, Error> {
         };
     }
     Ok(ret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_minimal_numequal_verify() {
+        let script = script::Builder::new()
+            .push_opcode(opcodes::all::OP_NUMEQUAL)
+            .push_opcode(opcodes::all::OP_VERIFY)
+            .into_script();
+        assert!(matches!(lex(&script), Err(Error::NonMinimalVerify(_))));
+    }
+
+    #[test]
+    fn accepts_numequalverify() {
+        let script = script::Builder::new()
+            .push_opcode(opcodes::all::OP_NUMEQUALVERIFY)
+            .into_script();
+        assert_eq!(lex(&script).unwrap(), vec![Token::NumEqual, Token::Verify]);
+    }
 }

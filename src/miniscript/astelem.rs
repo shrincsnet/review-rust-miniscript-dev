@@ -47,7 +47,7 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext> Terminal<Pk, Ctx> {
         match *self {
             Terminal::PkK(ref pk) => fmt_1(f, "pk_k(", pk, is_debug),
             Terminal::PkH(ref pk) => fmt_1(f, "pk_h(", pk, is_debug),
-            Terminal::RawPkH(ref pkh) => fmt_1(f, "expr_raw_pk_h(", pkh, is_debug),
+            Terminal::RawPkH(ref pkh) => fmt_1(f, "expr_raw_pkh(", pkh, is_debug),
             Terminal::After(ref t) => fmt_1(f, "after(", t, is_debug),
             Terminal::Older(ref t) => fmt_1(f, "older(", t, is_debug),
             Terminal::Sha256(ref h) => fmt_1(f, "sha256(", h, is_debug),
@@ -485,5 +485,27 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext> Terminal<Pk, Ctx> {
                     .push_opcode(opcodes::all::OP_NUMEQUAL)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bitcoin::hashes::{hash160, Hash};
+
+    use super::*;
+    use crate::expression::FromTree;
+    use crate::miniscript::Segwitv0;
+
+    #[test]
+    fn raw_pkh_display_roundtrip() {
+        let hash = hash160::Hash::from_byte_array([0x11; 20]);
+        let term: Terminal<bitcoin::PublicKey, Segwitv0> = Terminal::RawPkH(hash);
+        let s = term.to_string();
+        assert_eq!(s, format!("expr_raw_pkh({})", hash));
+
+        let tree = expression::Tree::from_str(&s).unwrap();
+        let parsed =
+            <Terminal<bitcoin::PublicKey, Segwitv0> as FromTree>::from_tree(&tree).unwrap();
+        assert_eq!(parsed, term);
     }
 }
