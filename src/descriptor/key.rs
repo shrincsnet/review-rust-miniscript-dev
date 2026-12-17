@@ -77,10 +77,19 @@ impl DerivPaths {
     /// Create a non empty derivation paths list.
     pub fn new(paths: Vec<bip32::DerivationPath>) -> Option<DerivPaths> {
         if paths.is_empty() {
-            None
-        } else {
-            Some(DerivPaths(paths))
+            return None;
         }
+        // All paths must have the same length and be distinct (BIP 389).
+        let len = paths[0].len();
+        if paths.iter().any(|p| p.len() != len) {
+            return None;
+        }
+        for (i, a) in paths.iter().enumerate() {
+            if paths[i + 1..].iter().any(|b| b == a) {
+                return None;
+            }
+        }
+        Some(DerivPaths(paths))
     }
 
     /// Get the list of derivation paths.
@@ -394,7 +403,7 @@ fn fmt_derivation_path(f: &mut fmt::Formatter, path: &bip32::DerivationPath) -> 
 /// Will panic if the list of paths is empty.
 fn fmt_derivation_paths(f: &mut fmt::Formatter, paths: &[bip32::DerivationPath]) -> fmt::Result {
     for (i, child) in paths[0].into_iter().enumerate() {
-        if paths.len() > 1 && child != &paths[1][i] {
+        if paths.iter().any(|p| &p[i] != child) {
             write!(f, "/<")?;
             for (j, p) in paths.iter().enumerate() {
                 write!(f, "{}", p[i])?;
@@ -429,7 +438,11 @@ impl FromStr for DescriptorPublicKey {
                 Ok(DescriptorPublicKey::MultiXPub(DescriptorMultiXKey {
                     origin,
                     xkey: xpub,
-                    derivation_paths: DerivPaths::new(derivation_paths).expect("Not empty"),
+                    derivation_paths: DerivPaths::new(derivation_paths).ok_or(
+                        DescriptorKeyParseError(
+                            "Multipath derivation paths must be distinct and of equal length",
+                        ),
+                    )?,
                     wildcard,
                 }))
             } else {
@@ -731,14 +744,18 @@ impl FromStr for DescriptorSecretKey {
         if key_part.len() <= 52 {
             let sk = bitcoin::PrivateKey::from_str(key_part)
                 .map_err(|_| DescriptorKeyParseError("Error while parsing a WIF private key"))?;
-            Ok(DescriptorSecretKey::Single(SinglePriv { key: sk, origin: None }))
+            Ok(DescriptorSecretKey::Single(SinglePriv { key: sk, origin }))
         } else {
             let (xpriv, derivation_paths, wildcard) = parse_xkey_deriv::<bip32::Xpriv>(key_part)?;
             if derivation_paths.len() > 1 {
                 Ok(DescriptorSecretKey::MultiXPrv(DescriptorMultiXKey {
                     origin,
                     xkey: xpriv,
-                    derivation_paths: DerivPaths::new(derivation_paths).expect("Not empty"),
+                    derivation_paths: DerivPaths::new(derivation_paths).ok_or(
+                        DescriptorKeyParseError(
+                            "Multipath derivation paths must be distinct and of equal length",
+                        ),
+                    )?,
                     wildcard,
                 }))
             } else {
@@ -756,7 +773,7 @@ impl FromStr for DescriptorSecretKey {
 // Parse the origin information part of a descriptor key.
 fn parse_key_origin(s: &str) -> Result<(&str, Option<bip32::KeySource>), DescriptorKeyParseError> {
     for ch in s.as_bytes() {
-        if *ch < 20 || *ch > 127 {
+        if *ch < 0x20 || *ch > 0x7e {
             return Err(DescriptorKeyParseError("Encountered an unprintable character"));
         }
     }
