@@ -7,7 +7,7 @@ use core::{cmp, fmt};
 use bitcoin::absolute;
 
 /// Maximum allowed absolute locktime value.
-pub const MAX_ABSOLUTE_LOCKTIME: u32 = 0x8000_0000;
+pub const MAX_ABSOLUTE_LOCKTIME: u32 = 0x7fff_ffff;
 
 /// Minimum allowed absolute locktime value.
 ///
@@ -88,4 +88,21 @@ impl cmp::Ord for AbsLockTime {
 
 impl fmt::Display for AbsLockTime {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Display::fmt(&self.0, f) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abs_locktime_upper_boundary() {
+        assert!(AbsLockTime::from_consensus(2_147_483_647).is_ok());
+        assert!(AbsLockTime::from_consensus(2_147_483_648).is_err());
+    }
+
+    #[test]
+    fn abs_locktime_rejects_zero() {
+        assert!(AbsLockTime::from_consensus(0).is_err());
+        assert!(AbsLockTime::from_consensus(1).is_ok());
+    }
 }
