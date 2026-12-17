@@ -39,12 +39,54 @@ impl<Pk: MiniscriptKey> ItemSize for Placeholder<Pk> {
 }
 
 impl ItemSize for Vec<u8> {
-    fn size(&self) -> usize { self.len() }
+    // The serialized size of a witness item: its CompactSize length prefix plus its bytes.
+    fn size(&self) -> usize { varint_len(self.len()) + self.len() }
 }
 
 // Helper function to calculate witness size
 pub(crate) fn witness_size<T: ItemSize>(wit: &[T]) -> usize {
     wit.iter().map(T::size).sum::<usize>() + varint_len(wit.len())
+}
+
+#[cfg(test)]
+mod witness_size_tests {
+    use super::*;
+
+    #[test]
+    fn empty_item_counts_its_length_prefix() {
+        let wit: Vec<Vec<u8>> = vec![vec![]];
+        // one byte for the stack length, one byte for the empty item's prefix
+        assert_eq!(witness_size(&wit), 2);
+    }
+
+    #[test]
+    fn items_crossing_compact_size_boundary() {
+        let small: Vec<Vec<u8>> = vec![vec![0u8; 252]];
+        let large: Vec<Vec<u8>> = vec![vec![0u8; 253]];
+        assert_eq!(witness_size(&small), 1 + 1 + 252);
+        assert_eq!(witness_size(&large), 1 + 3 + 253);
+    }
+
+    #[test]
+    fn matches_bitcoin_witness_size() {
+        let wit: Vec<Vec<u8>> = vec![vec![], vec![1, 2, 3], vec![7u8; 300]];
+        let real = bitcoin::Witness::from_slice(&wit);
+        assert_eq!(witness_size(&wit), real.size());
+    }
+
+    #[test]
+    fn selector_picks_truly_smaller_witness() {
+        // Four empty items are 5 bytes on the wire; a single two-byte item is 4 bytes.
+        // Without item prefixes the first would wrongly look smaller.
+        let a: Vec<Vec<u8>> = vec![vec![], vec![], vec![], vec![]];
+        let b: Vec<Vec<u8>> = vec![vec![1, 2]];
+        let candidates = vec![a.clone(), b.clone()];
+        let best = candidates
+            .iter()
+            .min_by_key(|w| witness_size(w.as_slice()))
+            .unwrap();
+        assert_eq!(best, &b);
+    }
 }
 
 pub(crate) fn witness_to_scriptsig(witness: &[Vec<u8>]) -> ScriptBuf {
