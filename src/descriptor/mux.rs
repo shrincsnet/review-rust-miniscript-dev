@@ -403,7 +403,12 @@ impl<Pk: MiniscriptKey + ToPublicKey> MuxLeaf<Pk> {
         let mut available: Vec<(usize, usize)> = sigs
             .iter()
             .enumerate()
-            .filter_map(|(i, sig)| sig.as_ref().map(|sig| (sig.len(), i)))
+            .filter_map(|(i, sig)| {
+                // An empty signature is not a signature: never let it take a real one's place.
+                sig.as_ref()
+                    .filter(|sig| !sig.is_empty())
+                    .map(|sig| (sig.len(), i))
+            })
             .collect();
         if available.len() < self.k() {
             return None;
@@ -732,6 +737,26 @@ mod tests {
         .unwrap();
         assert_eq!(leaf.max_satisfaction_witness_elements(), 3);
         assert_eq!(leaf.max_satisfaction_size(548), (3 + 548) + 66 + 1);
+    }
+
+    #[test]
+    fn empty_shrincs_sig_is_ignored() {
+        let pk1 = ShrincsPk::from_bytes([1; 48]);
+        let pk2 = ShrincsPk::from_bytes([2; 48]);
+        let leaf = MuxLeaf::<XOnlyPublicKey>::multi(
+            1,
+            vec![MuxKey::Shrincs(pk1), MuxKey::Shrincs(pk2)],
+        )
+        .unwrap();
+
+        // An empty signature next to a real one: the real one is used.
+        let real = vec![5u8; SHRINCS_MIN_SIGNATURE_SIZE];
+        let sigs = Sigs { schnorr: vec![], shrincs: vec![(pk1, vec![]), (pk2, real.clone())] };
+        assert_eq!(leaf.satisfy(&sigs), Some(vec![real, vec![]]));
+
+        // Only an empty signature: not satisfiable.
+        let sigs = Sigs { schnorr: vec![], shrincs: vec![(pk1, vec![])] };
+        assert_eq!(leaf.satisfy(&sigs), None);
     }
 
     struct Sigs {
