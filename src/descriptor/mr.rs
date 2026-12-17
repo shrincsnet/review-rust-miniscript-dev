@@ -64,6 +64,15 @@
 //! * A signature of the PQC leaf version always ends in a sighash type byte, which is not `0x00`.
 //! * The secp256k1 part of a key is checked to be a valid x-only key when it is parsed.
 //!
+//! # Tree depth
+//!
+//! A leaf may be at most [`MR_MAX_DEPTH`] levels deep, and [`Mr::new`] checks this. Note that
+//! `MrTree::combine` does not itself bound the depth of the tree it builds and does not cache the
+//! height as `TapTree::combine` does. Building a very deep chain, or combining a tree with clones
+//! of itself (which share their branches), can therefore use a lot of stack or CPU time in
+//! recursive operations before the depth check is reached. Do not build trees from untrusted
+//! input through `combine` without bounding the depth first.
+//!
 //! # Experimental
 //!
 //! Only test networks that run the node above enforce any of this. Everywhere else a witness
