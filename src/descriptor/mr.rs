@@ -142,6 +142,81 @@ pub const PSBT_P2MR_LEAF_SCRIPT_SUBTYPE: u8 = 0x00;
 /// The PSBT proprietary subtype of a P2MR signature. See [`PSBT_P2MR_PREFIX`].
 pub const PSBT_P2MR_SIG_SUBTYPE: u8 = 0x01;
 
+#[cfg(test)]
+mod negative_parse_tests {
+    use bitcoin::opcodes::all::{OP_DROP, OP_EQUAL, OP_NUMEQUALVERIFY, OP_CHECKSIGVERIFY};
+    use bitcoin::opcodes::Opcode;
+
+    use super::*;
+    use crate::descriptor::{Descriptor, DescriptorPublicKey};
+
+    fn key(byte: u8) -> MrKey { MrKey::P521(P521Pk::from_bytes([byte; P521_PUBLIC_KEY_SIZE])) }
+
+    fn push_key(builder: script::Builder, key: &MrKey) -> script::Builder {
+        builder.push_slice(PushBytesBuf::try_from(key.to_bytes()).unwrap())
+    }
+
+    // `<k1> OP_CHECKSIG <k2> <second_op> 1 <last_op>`
+    fn two_key_script(second_op: Opcode, last_op: Opcode) -> ScriptBuf {
+        let builder = push_key(script::Builder::new(), &key(2)).push_opcode(OP_CHECKSIG);
+        push_key(builder, &key(3))
+            .push_opcode(second_op)
+            .push_int(1)
+            .push_opcode(last_op)
+            .into_script()
+    }
+
+    #[test]
+    fn parse_script_rejects_wrong_opcode_after_single_key() {
+        let valid = push_key(script::Builder::new(), &key(2))
+            .push_opcode(OP_CHECKSIG)
+            .into_script();
+        assert!(MrLeaf::parse_script(&valid, MrLeafVersion::Ecc).is_some());
+
+        for op in [OP_CHECKSIGVERIFY, OP_DROP] {
+            let bad = push_key(script::Builder::new(), &key(2))
+                .push_opcode(op)
+                .into_script();
+            assert!(MrLeaf::parse_script(&bad, MrLeafVersion::Ecc).is_none());
+        }
+    }
+
+    #[test]
+    fn parse_script_rejects_checksig_in_place_of_checksigadd() {
+        let valid = two_key_script(OP_CHECKSIGADD, OP_NUMEQUAL);
+        assert!(MrLeaf::parse_script(&valid, MrLeafVersion::Ecc).is_some());
+
+        let bad = two_key_script(OP_CHECKSIG, OP_NUMEQUAL);
+        assert!(MrLeaf::parse_script(&bad, MrLeafVersion::Ecc).is_none());
+    }
+
+    #[test]
+    fn parse_script_rejects_wrong_closing_opcode() {
+        for op in [OP_EQUAL, OP_NUMEQUALVERIFY] {
+            let bad = two_key_script(OP_CHECKSIGADD, op);
+            assert!(MrLeaf::parse_script(&bad, MrLeafVersion::Ecc).is_none());
+        }
+    }
+
+    fn hex66(byte: u8) -> String { (0..P521_PUBLIC_KEY_SIZE).map(|_| format!("{:02x}", byte)).collect() }
+
+    fn leaf_str(byte: u8) -> String { format!("pk_mr(p521({}))", hex66(byte)) }
+
+    #[test]
+    fn mr_from_str_rejects_trailing_tokens() {
+        let (l1, l2, l3) = (leaf_str(2), leaf_str(3), leaf_str(4));
+
+        let valid = format!("mr({{{},{}}})", l1, l2);
+        assert!(Descriptor::<DescriptorPublicKey>::from_str(&valid).is_ok());
+
+        let extra_branch = format!("mr({{{},{}}},{})", l1, l2, l3);
+        assert!(Descriptor::<DescriptorPublicKey>::from_str(&extra_branch).is_err());
+
+        let garbage = format!("mr({{{},{}}})extra", l1, l2);
+        assert!(Descriptor::<DescriptorPublicKey>::from_str(&garbage).is_err());
+    }
+}
+
 fn parse_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {
